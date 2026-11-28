@@ -1,6 +1,7 @@
 """Inlet/outlet inference for newobj boxes (m4l_builder.object_io)."""
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -122,11 +123,9 @@ def test_add_newobj_infers_and_lints_clean():
 
 # --- agreement with every explicit declaration in the repo -------------------
 #
-# Each literal ``newobj(...)`` / ``add_newobj(...)`` call in src/, examples/ and
-# tests/ that declares its counts is checked against inference. The entries
-# below are the existing declarations that disagree; they are left as is
-# (explicit values win, and changing them would change built devices). A new
-# disagreement, or an entry that no longer occurs, fails the test.
+# Check statically readable ``newobj(...)`` and ``add_newobj(...)`` declarations
+# in src/, examples/ and tests/. A new disagreement or a stale exception fails
+# the test.
 
 MAX9 = "Max 9 saves this shape; the vendored Max 8.6 dataset differs"
 FIXTURE = "synthetic test fixture, not a Max shape"
@@ -162,6 +161,7 @@ KNOWN_TYPE_DISAGREEMENTS = {
     ("if $i1 == -1 then 0 else $i1", ("int",)): TYPED,
     ("random 1000", ("int",)): MAX9,
     ("random 10001", ("int",)): MAX9,
+    ("random x", ("int",)): MAX9,
     ("plugin~", ("signal",)): FIXTURE,
 }
 
@@ -173,8 +173,43 @@ def _literal(node):
         return None
 
 
+def _object_text(node):
+    if not isinstance(node, ast.JoinedStr) or not node.values:
+        return _literal(node)
+
+    # Inference must see a literal object name.
+    first = node.values[0]
+    if not isinstance(first, ast.Constant) or not any(c.isspace() for c in first.value.lstrip()):
+        return None
+
+    parts = []
+    for part in node.values:
+        if isinstance(part, ast.Constant):
+            parts.append(part.value)
+        elif isinstance(part, ast.FormattedValue):
+            # Assume simple substitutions represent one atom. Skip expansions
+            # such as joins and conditional fragments whose length can vary.
+            spec = part.format_spec
+            if spec is not None and (
+                len(spec.values) != 1 or not isinstance(spec.values[0], ast.Constant)
+                or not re.fullmatch(r"(?:\.\d+)?[dfg]", spec.values[0].value)
+            ):
+                return None
+            if part.conversion != -1 or any(
+                isinstance(expr, (ast.JoinedStr, ast.IfExp, ast.List, ast.Tuple, ast.Dict, ast.Set))
+                or (isinstance(expr, ast.Call)
+                    and getattr(expr.func, "id", None) not in ("int", "float"))
+                or (isinstance(expr, ast.Constant) and isinstance(expr.value, str)
+                    and (not expr.value or any(c.isspace() for c in expr.value)))
+                for expr in ast.walk(part.value)
+            ):
+                return None
+            parts.append("x")
+    return "".join(parts)
+
+
 def _declared_newobjs():
-    """``(where, text, numinlets, numoutlets, outlettype|None)`` for literal calls."""
+    """``(where, text, numinlets, numoutlets, outlettype|None)`` for checkable calls."""
     this_file = Path(__file__).resolve()
     for root in ("src/m4l_builder", "examples", "tests"):
         for path in sorted((ROOT / root).rglob("*.py")):
@@ -188,10 +223,12 @@ def _declared_newobjs():
                 if name not in ("newobj", "add_newobj"):
                     continue
                 kw = {k.arg: k.value for k in node.keywords if k.arg}
+                if "maxclass" in kw and _literal(kw["maxclass"]) != "newobj":
+                    continue
                 text = node.args[1] if len(node.args) > 1 else kw.get("text")
                 if text is None or "numinlets" not in kw or "numoutlets" not in kw:
                     continue
-                text, ni, no = _literal(text), _literal(kw["numinlets"]), _literal(kw["numoutlets"])
+                text, ni, no = _object_text(text), _literal(kw["numinlets"]), _literal(kw["numoutlets"])
                 ot = _literal(kw["outlettype"]) if "outlettype" in kw else None
                 if isinstance(text, str) and isinstance(ni, int) and isinstance(no, int):
                     yield f"{path.relative_to(ROOT)}:{node.lineno}", text, ni, no, ot
@@ -212,7 +249,7 @@ def test_inference_agrees_with_existing_declarations():
         elif ot and list(ot) != io.outlettype:
             type_diffs.setdefault((text, tuple(ot)), where)
 
-    assert checked >= 450, f"only {checked} declarations checked; did the scan break?"
+    assert checked >= 525, f"only {checked} declarations checked; did the scan break?"
     new = {k: v for k, v in count_diffs.items() if k not in KNOWN_COUNT_DISAGREEMENTS}
     gone = set(KNOWN_COUNT_DISAGREEMENTS) - set(count_diffs)
     assert not new, f"declared counts disagree with inference: {new}"
