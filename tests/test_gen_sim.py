@@ -22,6 +22,7 @@ from m4l_builder.gen_snippets import (
     ms_width,
     peak_follower,
 )
+from m4l_builder.gen_stateful import ring_delay
 
 
 # ── core semantics ───────────────────────────────────────────────────────────
@@ -126,6 +127,24 @@ def test_kweight_coeffs_eval_to_48k_reference():
 
 
 # ── the harness as a real null-test on shipped primitives ────────────────────
+# A nonzero write index catches a swap with channel zero.
+@pytest.mark.parametrize("impulse_sample", [0, 1])
+def test_ring_delay_outputs_single_impulse_after_fixed_delay(impulse_sample: int):
+    delay_samples = 5
+    num_samples = 12
+    impulse = [0.0] * num_samples
+    impulse[impulse_sample] = 1.0
+    expected = [0.0] * num_samples
+    expected[impulse_sample + delay_samples] = 1.0
+    code = "Param dsamps(0);\n" + ring_delay("buf", 64, input="in1", out="out1")
+
+    out = GenKernel(code).run(
+        inputs={"in1": impulse}, params={"dsamps": delay_samples}, num_samples=num_samples
+    )
+
+    assert out["out1"] == expected
+
+
 def test_drive_blend_null_test_transparent_at_zero_drive():
     db = "Param drv(0.);\n" + drive_blend("in1", "out1", "6.0", "drv")
     sig = [-0.7, 0.0, 0.3, 0.9, -0.5]
