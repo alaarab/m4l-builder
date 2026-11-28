@@ -176,7 +176,7 @@ def buffer_load(id_prefix: str, buffer_name: str, size: int = 1024) -> tuple:
     boxes = [
         newobj(f"{p}_buf", f"buffer~ {buffer_name} {size}",
                numinlets=1, numoutlets=2,
-               outlettype=["", ""],
+               outlettype=["float", "bang"],
                patching_rect=[30, 60, 120, 20]),
     ]
     return (boxes, [])
@@ -216,7 +216,7 @@ def grain_cloud(id_prefix: str, buffer_name: str,
     p = id_prefix
     boxes = [
         newobj(f"{p}_buf", f"buffer~ {buffer_name} 10000",
-               numinlets=1, numoutlets=2, outlettype=["", ""],
+               numinlets=1, numoutlets=2, outlettype=["float", "bang"],
                patching_rect=[30, 30, 140, 20]),
     ]
     lines = []
@@ -283,7 +283,7 @@ def groove_player(id_prefix: str, buf_name: str) -> tuple:
     p = id_prefix
     boxes = [
         newobj(f"{p}_buffer", f"buffer~ {buf_name}",
-               numinlets=1, numoutlets=2, outlettype=["", ""],
+               numinlets=1, numoutlets=2, outlettype=["float", "bang"],
                patching_rect=[30, 30, 120, 20]),
         newobj(f"{p}_groove", f"groove~ {buf_name}",
                numinlets=2, numoutlets=2, outlettype=["signal", "signal"],
@@ -445,7 +445,7 @@ def slice_pool(id_prefix: str, buffer_name: str, num_voices: int = 4,
                outlettype=["", "bang"], patching_rect=[30, 30, 90, 20]),
         newobj(f"{p}_counter", f"counter 1 {num_voices}",
                numinlets=5, numoutlets=4,
-               outlettype=["int", "int", "int", "int"],
+               outlettype=["int", "", "", "int"],
                patching_rect=[30, 60, 90, 20]),
         newobj(f"{p}_gate", f"gate {num_voices}",
                numinlets=2, numoutlets=num_voices,

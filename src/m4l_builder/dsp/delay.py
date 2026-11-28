@@ -14,7 +14,7 @@ def delay_line(id_prefix: str, max_delay_ms: int = 5000) -> tuple:
         newobj(f"{p}_tapin", f"tapin~ {max_delay_ms}", numinlets=1,
                numoutlets=1, outlettype=["tapconnect"],
                patching_rect=[30, 120, 100, 20]),
-        newobj(f"{p}_tapout", f"tapout~ {max_delay_ms}", numinlets=2,
+        newobj(f"{p}_tapout", f"tapout~ {max_delay_ms}", numinlets=1,
                numoutlets=1, outlettype=["signal"],
                patching_rect=[30, 150, 100, 20]),
     ]
@@ -71,7 +71,7 @@ def feedback_delay(id_prefix: str, max_delay_ms: int = 5000) -> tuple:
         newobj(f"{p}_tapin", f"tapin~ {max_delay_ms}", numinlets=1,
                numoutlets=1, outlettype=["tapconnect"],
                patching_rect=[30, 150, 100, 20]),
-        newobj(f"{p}_tapout", f"tapout~ {max_delay_ms}", numinlets=2,
+        newobj(f"{p}_tapout", f"tapout~ {max_delay_ms}", numinlets=1,
                numoutlets=1, outlettype=["signal"],
                patching_rect=[30, 180, 100, 20]),
         # Feedback path: tanh~ saturation
@@ -122,7 +122,7 @@ def reverb_network(id_prefix: str, num_combs: int = 4, num_allpasses: int = 2) -
         delay_ms = comb_delays[i % len(comb_delays)]
         boxes.append(
             newobj(f"{id_prefix}_comb_{i}", f"comb~ {delay_ms} 0.7",
-                   numinlets=3, numoutlets=1, outlettype=["signal"])
+                   numinlets=5, numoutlets=1, outlettype=["signal"])
         )
 
     # Sum combs together with a chain of +~ objects
@@ -186,7 +186,7 @@ def fdn_reverb(id_prefix: str, num_delays: int = 8) -> tuple:
         boxes.append(newobj(f"{p}_tapin_{i}", f"tapin~ {delay_ms}", numinlets=1,
                             numoutlets=1, outlettype=["tapconnect"],
                             patching_rect=[30 + i * 100, 120, 80, 20]))
-        boxes.append(newobj(f"{p}_tapout_{i}", f"tapout~ {delay_ms}", numinlets=2,
+        boxes.append(newobj(f"{p}_tapout_{i}", f"tapout~ {delay_ms}", numinlets=1,
                             numoutlets=1, outlettype=["signal"],
                             patching_rect=[30 + i * 100, 150, 80, 20]))
         lines.append(patchline(f"{p}_tapin_{i}", 0, f"{p}_tapout_{i}", 0))
@@ -211,7 +211,7 @@ def convolver(id_prefix: str, ir_buffer: str = 'ir_buf') -> tuple:
     p = id_prefix
     boxes = [
         newobj(f"{p}_ir_buf", f"buffer~ {ir_buffer}", numinlets=1,
-               numoutlets=2, outlettype=["", ""],
+               numoutlets=2, outlettype=["float", "bang"],
                patching_rect=[30, 60, 120, 20]),
         newobj(f"{p}_conv", f"convolve~ {ir_buffer}", numinlets=1,
                numoutlets=1, outlettype=["signal"],

@@ -149,7 +149,7 @@ def parametric_eq_band_backend(
     freq_pack_id = device.add_newobj(
         f"pk_freq_b{i}",
         f"pack f {default_freq} 20",
-        numinlets=2, numoutlets=1,
+        numinlets=3, numoutlets=1,
         outlettype=[""],
         patching_rect=[control_x, control_y, 80, 20],
     )
@@ -666,7 +666,7 @@ def tempo_synced_delay(device, id_prefix, time_dial_rect, feedback_dial_rect,
 
     # Wiring: time dial -> smooth -> tapout~ delay time
     device.add_line(time_dial_id, 0, f"{p}_time_smooth_pack", 0)
-    device.add_line(f"{p}_time_smooth_line", 0, tapout_id, 1)
+    device.add_line(f"{p}_time_smooth_line", 0, tapout_id, 0)
 
     # Wiring: feedback dial -> scale -> smooth -> fb_mul inlet 1
     device.add_line(fb_dial_id, 0, fb_scale_id, 0)

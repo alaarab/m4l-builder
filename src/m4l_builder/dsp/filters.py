@@ -220,14 +220,16 @@ def peaking_eq(id_prefix: str, *, freq: float = 1000,
     p = id_prefix
     boxes = [
         newobj(f"{p}_coeff", f"filtercoeff~ peaknotch {freq} {gain} {q}",
-               numinlets=6, numoutlets=1, outlettype=[""],
+               numinlets=3, numoutlets=5,
+               outlettype=["signal", "signal", "signal", "signal", "signal"],
                patching_rect=[30, 120, 200, 20]),
         newobj(f"{p}_biquad", "biquad~", numinlets=6, numoutlets=1,
                outlettype=["signal"],
                patching_rect=[30, 160, 50, 20]),
     ]
     lines = [
-        patchline(f"{p}_coeff", 0, f"{p}_biquad", 1),
+        patchline(f"{p}_coeff", i, f"{p}_biquad", i + 1)
+        for i in range(5)
     ]
     return (boxes, lines)
 
@@ -244,14 +246,16 @@ def allpass_filter(id_prefix: str, *, freq: float = 1000,
     p = id_prefix
     boxes = [
         newobj(f"{p}_coeff", f"filtercoeff~ allpass {freq} 1. {q}",
-               numinlets=6, numoutlets=1, outlettype=[""],
+               numinlets=3, numoutlets=5,
+               outlettype=["signal", "signal", "signal", "signal", "signal"],
                patching_rect=[30, 120, 200, 20]),
         newobj(f"{p}_biquad", "biquad~", numinlets=6, numoutlets=1,
                outlettype=["signal"],
                patching_rect=[30, 160, 50, 20]),
     ]
     lines = [
-        patchline(f"{p}_coeff", 0, f"{p}_biquad", 1),
+        patchline(f"{p}_coeff", i, f"{p}_biquad", i + 1)
+        for i in range(5)
     ]
     return (boxes, lines)
 

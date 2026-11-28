@@ -739,7 +739,7 @@ def midi_channel_filter(id_prefix: str, channel: int = 1) -> tuple:
         newobj(f"{p}_midiparse", "midiparse",
                patching_rect=[30, 70, 70, 20]),
         newobj(f"{p}_sel", f"sel {channel}",
-               numinlets=1, numoutlets=2, outlettype=["bang", ""],
+               numinlets=2, numoutlets=2, outlettype=["bang", ""],
                patching_rect=[30, 110, 60, 20]),
     ]
     lines = [
