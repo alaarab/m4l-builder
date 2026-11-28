@@ -6,7 +6,7 @@ are full gen FUNCTION definitions or stateful blocks that own History/Data state
 grounded in standard granular + reverb DSP idioms. Place a returned function-definition string near the top of
 GEN_CODE and call it; the block emitters splice into the per-sample body.
 
-Verified gen signatures (Codebox form): ``poke(data, value, channel, index)``,
+Verified gen signatures (Codebox form): ``poke(data, value, index, channel)``,
 ``peek(data, index, channel)``, ``wrap(value, min, max)``, ``Data name(size)``,
 ``History h(init)``.
 """
@@ -669,7 +669,7 @@ def ring_delay(name: str, size_samps, *, input: str = "x", delay: str = "dsamps"
     return (
         f"Data {name}({size_samps});\n"
         f"History {index}(0);\n"
-        f"poke({name}, fixdenorm({input}), 0, {index});\n"
+        f"poke({name}, fixdenorm({input}), {index}, 0);\n"
         f"{out} = peek({name}, wrap({index} - ({delay}), 0, {size_samps}), 0);\n"
         f"{index} = wrap({index} + 1, 0, {size_samps});"
     )

@@ -49,7 +49,7 @@ def test_ring_delay_emits_data_poke_peek_wrap():
     code = ring_delay("buf_grain", 44100, input="sig", delay="dly", out="wet")
     assert "Data buf_grain(44100);" in code
     # the line write is denormal-flushed (Q44: caller-closed feedback loops)
-    assert "poke(buf_grain, fixdenorm(sig), 0, his_widx);" in code
+    assert "poke(buf_grain, fixdenorm(sig), his_widx, 0);" in code
     assert "wet = peek(buf_grain, wrap(his_widx - (dly), 0, 44100), 0);" in code
     # head advances with wrap
     assert "his_widx = wrap(his_widx + 1, 0, 44100);" in code
@@ -58,7 +58,7 @@ def test_ring_delay_emits_data_poke_peek_wrap():
 def test_ring_delay_custom_index_name():
     code = ring_delay("rb", 1024, index="wp")
     assert "History wp(0);" in code
-    assert "poke(rb, fixdenorm(x), 0, wp);" in code
+    assert "poke(rb, fixdenorm(x), wp, 0);" in code
 
 
 def test_diffuse_is_one_multiply_schroeder_allpass():
