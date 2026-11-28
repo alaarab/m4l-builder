@@ -2038,14 +2038,10 @@ class TestAdsrEnvelope:
 class TestPeakingEq:
     """Test peaking_eq() creates filtercoeff~ + biquad~ pair."""
 
-    def test_returns_2_boxes(self):
-        boxes, _ = peaking_eq("eq")
-        assert len(boxes) == 2
-
     def test_has_filtercoeff(self):
         boxes, _ = peaking_eq("eq")
         coeff = _find_box(boxes, "eq_coeff")
-        assert coeff["text"] == "filtercoeff~ peaknotch 1000 0 1.0"
+        assert coeff["text"] == "filtercoeff~ peaknotch"
         assert coeff["numinlets"] == 3
         assert coeff["numoutlets"] == 5
 
@@ -2062,12 +2058,14 @@ class TestPeakingEq:
         assert {
             (tuple(line["patchline"]["source"]), tuple(line["patchline"]["destination"]))
             for line in lines
-        } == {(("eq_coeff", i), ("eq_biquad", i + 1)) for i in range(5)}
+        } == {(("eq_coeff", i), ("eq_biquad", i + 1)) for i in range(5)} | {
+            (("eq_init", 0), ("eq_coeff", 0)),
+        }
 
     def test_custom_params(self):
-        boxes, _ = peaking_eq("eq", freq=2000, gain=6, q=2.0)
-        coeff = _find_box(boxes, "eq_coeff")
-        assert coeff["text"] == "filtercoeff~ peaknotch 2000 6 2.0"
+        boxes, _ = peaking_eq("eq", freq=2000, gain=20, q=2.0)
+        init = _find_box(boxes, "eq_init")
+        assert init["text"] == "loadmess peaknotch 2000 10.0 2.0"
 
     def test_ids_use_prefix(self):
         boxes, _ = peaking_eq("band1")
@@ -2079,14 +2077,10 @@ class TestPeakingEq:
 class TestAllpassFilter:
     """Test allpass_filter() creates filtercoeff~ allpass + biquad~ pair."""
 
-    def test_returns_2_boxes(self):
-        boxes, _ = allpass_filter("ap")
-        assert len(boxes) == 2
-
     def test_has_filtercoeff(self):
         boxes, _ = allpass_filter("ap")
         coeff = _find_box(boxes, "ap_coeff")
-        assert coeff["text"] == "filtercoeff~ allpass 1000 1. 0.7"
+        assert coeff["text"] == "filtercoeff~ allpass"
         assert coeff["numinlets"] == 3
         assert coeff["numoutlets"] == 5
 
@@ -2103,12 +2097,14 @@ class TestAllpassFilter:
         assert {
             (tuple(line["patchline"]["source"]), tuple(line["patchline"]["destination"]))
             for line in lines
-        } == {(("ap_coeff", i), ("ap_biquad", i + 1)) for i in range(5)}
+        } == {(("ap_coeff", i), ("ap_biquad", i + 1)) for i in range(5)} | {
+            (("ap_init", 0), ("ap_coeff", 0)),
+        }
 
     def test_custom_params(self):
         boxes, _ = allpass_filter("ap", freq=500, q=1.5)
-        coeff = _find_box(boxes, "ap_coeff")
-        assert coeff["text"] == "filtercoeff~ allpass 500 1. 1.5"
+        init = _find_box(boxes, "ap_init")
+        assert init["text"] == "loadmess allpass 500 1.5"
 
     def test_ids_use_prefix(self):
         boxes, _ = allpass_filter("phase")

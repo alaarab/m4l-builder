@@ -148,9 +148,7 @@ def parametric_eq_band_backend(
 
     freq_pack_id = device.add_newobj(
         f"pk_freq_b{i}",
-        f"pack f {default_freq} 20",
-        numinlets=3, numoutlets=1,
-        outlettype=[""],
+        f"pack {float(default_freq)} 20",
         patching_rect=[control_x, control_y, 80, 20],
     )
     freq_line_id = device.add_newobj(
@@ -205,7 +203,7 @@ def parametric_eq_band_backend(
 
     gain_pack_id = device.add_newobj(
         f"pk_gain_db_b{i}",
-        "pack f 0. 20",
+        "pack 0. 20",
         patching_rect=[control_x, control_y + 40, 80, 20],
     )
     gain_line_id = device.add_newobj(

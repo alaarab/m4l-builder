@@ -212,6 +212,7 @@ def peaking_eq(id_prefix: str, *, freq: float = 1000,
     """Create a parametric peaking EQ band using filtercoeff~ and biquad~.
 
     filtercoeff~ computes biquad coefficients for the given freq/gain/Q.
+    Gain is in decibels.
     biquad~ applies them to the audio signal.
 
     Wire audio into {prefix}_biquad inlet 0.
@@ -219,7 +220,9 @@ def peaking_eq(id_prefix: str, *, freq: float = 1000,
     """
     p = id_prefix
     boxes = [
-        newobj(f"{p}_coeff", f"filtercoeff~ peaknotch {freq} {gain} {q}",
+        newobj(f"{p}_init", f"loadmess peaknotch {freq} {10 ** (gain / 20)} {q}",
+               patching_rect=[30, 90, 235, 20]),
+        newobj(f"{p}_coeff", "filtercoeff~ peaknotch",
                numinlets=3, numoutlets=5,
                outlettype=["signal", "signal", "signal", "signal", "signal"],
                patching_rect=[30, 120, 200, 20]),
@@ -227,10 +230,8 @@ def peaking_eq(id_prefix: str, *, freq: float = 1000,
                outlettype=["signal"],
                patching_rect=[30, 160, 50, 20]),
     ]
-    lines = [
-        patchline(f"{p}_coeff", i, f"{p}_biquad", i + 1)
-        for i in range(5)
-    ]
+    lines = [patchline(f"{p}_init", 0, f"{p}_coeff", 0)]
+    lines.extend(patchline(f"{p}_coeff", i, f"{p}_biquad", i + 1) for i in range(5))
     return (boxes, lines)
 
 
@@ -245,7 +246,9 @@ def allpass_filter(id_prefix: str, *, freq: float = 1000,
     """
     p = id_prefix
     boxes = [
-        newobj(f"{p}_coeff", f"filtercoeff~ allpass {freq} 1. {q}",
+        newobj(f"{p}_init", f"loadmess allpass {freq} {q}",
+               patching_rect=[30, 90, 200, 20]),
+        newobj(f"{p}_coeff", "filtercoeff~ allpass",
                numinlets=3, numoutlets=5,
                outlettype=["signal", "signal", "signal", "signal", "signal"],
                patching_rect=[30, 120, 200, 20]),
@@ -253,10 +256,8 @@ def allpass_filter(id_prefix: str, *, freq: float = 1000,
                outlettype=["signal"],
                patching_rect=[30, 160, 50, 20]),
     ]
-    lines = [
-        patchline(f"{p}_coeff", i, f"{p}_biquad", i + 1)
-        for i in range(5)
-    ]
+    lines = [patchline(f"{p}_init", 0, f"{p}_coeff", 0)]
+    lines.extend(patchline(f"{p}_coeff", i, f"{p}_biquad", i + 1) for i in range(5))
     return (boxes, lines)
 
 
