@@ -64,8 +64,7 @@ def live_colors_bus(specs, *, id_prefix="ltheme", x=20, y=20):
         boxes += [
             newobj(msg, token, numinlets=2, numoutlets=1, maxclass="message",
                    patching_rect=[cx, yy, 80, 18]),
-            newobj(rt, f"route {token}", numinlets=1, numoutlets=2,
-                   outlettype=["", ""], patching_rect=[cx, yy + 30, 80, 20]),
+            newobj(rt, f"route {token}", patching_rect=[cx, yy + 30, 80, 20]),
             newobj(pre, f"prepend {attr}", numinlets=1, numoutlets=1,
                    outlettype=[""], patching_rect=[cx, yy + 60, 110, 20]),
             newobj(snd, f"s ---{bus}", numinlets=1, numoutlets=0,
@@ -246,8 +245,7 @@ def live_brand_dim(bus, brand_rgba, *, attrs=("activedialcolor",),
                patching_rect=[x + 150, y + 210, 140, 18]),
         newobj(col, "live.colors", numinlets=1, numoutlets=2,
                outlettype=["", "bang"], patching_rect=[x + 150, y + 240, 70, 20]),
-        newobj(rt, f"route {zombie_token}", numinlets=1, numoutlets=2,
-               outlettype=["", ""], patching_rect=[x + 150, y + 270, 150, 20]),
+        newobj(rt, f"route {zombie_token}", patching_rect=[x + 150, y + 270, 150, 20]),
     ]
     lines += [
         patchline(src_id, src_outlet, sl, 0),  # live state -> selector
@@ -318,8 +316,7 @@ def live_theme_state_dim(bus, *, attrs=("activedialcolor",),
                patching_rect=[x + 130, y + 210, 140, 18]),
         newobj(col, "live.colors", numinlets=1, numoutlets=2,
                outlettype=["", "bang"], patching_rect=[x, y + 240, 70, 20]),
-        newobj(rt, f"route {active_token} {zombie_token}", numinlets=1,
-               numoutlets=3, outlettype=["", "", ""], patching_rect=[x, y + 270, 210, 20]),
+        newobj(rt, f"route {active_token} {zombie_token}", patching_rect=[x, y + 270, 210, 20]),
     ]
     lines += [
         patchline(src_id, src_outlet, sl, 0),  # runtime-correct enabled/disabled
