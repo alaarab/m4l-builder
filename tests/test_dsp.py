@@ -4433,7 +4433,7 @@ class TestScaleRange:
     def test_inlets_outlets(self):
         boxes, _ = scale_range("sc")
         b = boxes[0]["box"]
-        assert b["numinlets"] == 1
+        assert b["numinlets"] == 6
         assert b["numoutlets"] == 1
 
     def test_ids_use_prefix(self):

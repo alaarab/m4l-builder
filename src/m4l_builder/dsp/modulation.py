@@ -404,7 +404,7 @@ def scale_range(id_prefix: str, in_lo: float = 0., in_hi: float = 1.,
     boxes = [
         newobj(f"{id_prefix}_scale",
                f"scale {in_lo} {in_hi} {out_lo} {out_hi} {curve}",
-               numinlets=1, numoutlets=1, outlettype=[""],
+               numinlets=6, numoutlets=1, outlettype=[""],
                patching_rect=[30, 30, 180, 20]),
     ]
     return (boxes, [])

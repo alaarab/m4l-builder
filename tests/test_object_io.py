@@ -159,6 +159,7 @@ KNOWN_TYPE_DISAGREEMENTS = {
     ("touchin", ("", "")): GENERIC,
     ("dbtoa", ("float",)): TYPED,
     ("if $i1 == -1 then 0 else $i1", ("int",)): TYPED,
+    ("random 1", ("int",)): MAX9,
     ("random 1000", ("int",)): MAX9,
     ("random 10001", ("int",)): MAX9,
     ("random x", ("int",)): MAX9,
@@ -204,7 +205,15 @@ def _object_text(node):
                 for expr in ast.walk(part.value)
             ):
                 return None
-            parts.append("x")
+            number = _literal(part.value)
+            if spec is not None:
+                parts.append("1" if spec.values[0].value.endswith("d") else "1.5")
+            elif type(number) in (int, float):
+                parts.append(str(number))
+            elif isinstance(part.value, ast.Call):
+                parts.append("1" if part.value.func.id == "int" else "1.5")
+            else:
+                parts.append("x")
     return "".join(parts)
 
 
