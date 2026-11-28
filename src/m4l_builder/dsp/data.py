@@ -16,7 +16,7 @@ def cv_recorder(id_prefix: str, buffer_size: int = 4410) -> tuple:
     p = id_prefix
     boxes = [
         newobj(f"{p}_table", f"buffer~ {p}_cv_buf {buffer_size}",
-               numinlets=1, numoutlets=2, outlettype=["", ""],
+               numinlets=1, numoutlets=2, outlettype=["float", "bang"],
                patching_rect=[30, 30, 160, 20]),
         newobj(f"{p}_rec", f"record~ {p}_cv_buf",
                numinlets=2, numoutlets=1, outlettype=["bang"],
@@ -44,11 +44,11 @@ def coll_store(id_prefix: str, name: str) -> tuple:
     """Create a coll object for indexed data storage.
 
     Wire messages into {prefix}_coll inlet 0.
-    Output from {prefix}_coll outlets 0 and 1.
+    Data and addresses come from {prefix}_coll outlets 0 and 1.
     """
     boxes = [
         newobj(f"{id_prefix}_coll", f"coll {name}",
-               numinlets=2, numoutlets=2, outlettype=["", ""],
+               numinlets=1, numoutlets=4, outlettype=["", "", "", ""],
                patching_rect=[30, 30, 80, 20]),
     ]
     return (boxes, [])
@@ -58,11 +58,11 @@ def dict_store(id_prefix: str, name: str) -> tuple:
     """Create a dict object for key-value data storage.
 
     Wire messages into {prefix}_dict inlet 0.
-    Output from {prefix}_dict outlet 0.
+    The dictionary reference comes from {prefix}_dict outlet 0.
     """
     boxes = [
         newobj(f"{id_prefix}_dict", f"dict {name}",
-               numinlets=1, numoutlets=1, outlettype=[""],
+               numinlets=2, numoutlets=5, outlettype=["dictionary", "", "", "", ""],
                patching_rect=[30, 30, 80, 20]),
     ]
     return (boxes, [])

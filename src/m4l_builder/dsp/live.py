@@ -202,7 +202,7 @@ def macromap(id_prefix: str, param_name: str, macro_num: int = 1) -> tuple:
     p = id_prefix
     boxes = [
         newobj(f"{p}_remote", f"live.remote~ macro{macro_num}",
-               numinlets=1, numoutlets=0,
+               numinlets=2, numoutlets=1, outlettype=[""],
                patching_rect=[30, 30, 160, 20]),
         newobj(f"{p}_param", f"live.param~ {param_name}",
                numinlets=1, numoutlets=1, outlettype=["signal"],

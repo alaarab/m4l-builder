@@ -76,7 +76,7 @@ def euclidean_rhythm(id_prefix: str, steps: int = 16, pulses: int = 4) -> tuple:
         newobj(f"{p}_metro", "metro 125", numinlets=2, numoutlets=1,
                outlettype=["bang"], patching_rect=[30, 30, 70, 20]),
         newobj(f"{p}_counter", f"counter 0 {steps - 1}", numinlets=5, numoutlets=4,
-               outlettype=["int", "", "", ""], patching_rect=[30, 60, 90, 20]),
+               outlettype=["int", "", "", "int"], patching_rect=[30, 60, 90, 20]),
         newobj(f"{p}_sel", "sel " + " ".join(str(h) for h in hits),
                numinlets=2, numoutlets=len(hits) + 1,
                outlettype=[""] * (len(hits) + 1), patching_rect=[30, 90, 130, 20]),

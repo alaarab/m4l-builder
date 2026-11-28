@@ -1,7 +1,10 @@
 """Runtime live.colors theme-bus generator (B1)."""
 
+import pytest
+
 from m4l_builder.engines.live_theme import (
     LIVE_SKIN,
+    live_brand_dim,
     live_colors_bus,
     live_theme_receiver,
     live_theme_state_dim,
@@ -31,6 +34,19 @@ def test_bus_emits_thisdevice_colors_route_prepend_send():
     assert "route lcd_control_fg" in texts
     assert "prepend activedialcolor" in texts
     assert "s ---dialcol" in texts
+
+
+@pytest.mark.parametrize("build, tokens", [
+    (lambda: live_colors_bus([("lcd_bg", "lcdbgcolor", "bg")]), "lcd_bg"),
+    (lambda: live_brand_dim("accent", (0.1, 0.2, 0.3, 1.0)), "lcd_control_fg_zombie"),
+    (lambda: live_theme_state_dim("accent"), "lcd_control_fg lcd_control_fg_zombie"),
+])
+def test_skin_route_port_counts(build, tokens):
+    boxes, _ = build()
+    route = next(box["box"] for box in boxes if box["box"]["text"] == f"route {tokens}")
+    ports = len(tokens.split()) + 1
+    assert route["numinlets"] == route["numoutlets"] == ports
+    assert route["outlettype"] == [""] * ports
 
 
 def test_bus_wiring_loadbang_and_themechange_requery():

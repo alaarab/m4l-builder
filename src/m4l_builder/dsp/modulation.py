@@ -337,7 +337,7 @@ def lfsr_generator(id_prefix: str, poly_order: int = 8) -> tuple:
     mask = (1 << poly_order) - 1
     boxes = [
         newobj(f"{p}_reg", f"i {mask}",
-               numinlets=2, numoutlets=1, outlettype=[""],
+               numinlets=2, numoutlets=1, outlettype=["int"],
                patching_rect=[30, 30, 80, 20]),
         newobj(f"{p}_bit", "bitand 1",
                numinlets=2, numoutlets=1, outlettype=[""],
@@ -384,7 +384,7 @@ def cv_smooth_lag(id_prefix: str, lag_ms: float = 50,
     elif mode == 'linear':
         boxes = [
             newobj(f"{p}_smoother", f"line~ {lag_ms}",
-                   numinlets=2, numoutlets=1, outlettype=["signal"],
+                   numinlets=2, numoutlets=2, outlettype=["signal", "bang"],
                    patching_rect=[30, 30, 100, 20]),
         ]
     else:
@@ -404,7 +404,7 @@ def scale_range(id_prefix: str, in_lo: float = 0., in_hi: float = 1.,
     boxes = [
         newobj(f"{id_prefix}_scale",
                f"scale {in_lo} {in_hi} {out_lo} {out_hi} {curve}",
-               numinlets=1, numoutlets=1, outlettype=[""],
+               numinlets=6, numoutlets=1, outlettype=[""],
                patching_rect=[30, 30, 180, 20]),
     ]
     return (boxes, [])

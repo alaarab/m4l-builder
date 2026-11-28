@@ -2269,9 +2269,9 @@ class CompositeWidgetsMixin(DeviceWidgetMethods):
         content.add_newobj("_fly_this", "thispatcher", numinlets=1, numoutlets=2,
                            outlettype=["", ""], patching_rect=[40, 380, 70, 20])
         content.add_newobj("_fly_rshow", f"r {show_send}", numinlets=0, numoutlets=1,
-                           outlettype=["bang"], patching_rect=[40, 300, 90, 20])
+                           outlettype=[""], patching_rect=[40, 300, 90, 20])
         content.add_newobj("_fly_rhide", f"r {hide_send}", numinlets=0, numoutlets=1,
-                           outlettype=["bang"], patching_rect=[200, 300, 90, 20])
+                           outlettype=[""], patching_rect=[200, 300, 90, 20])
         _msg(content, "_fly_front", "front", [40, 330, 50, 20])
         _msg(content, "_fly_wclose", "wclose", [200, 330, 60, 20])
         content.add_line("_fly_rshow", 0, "_fly_front", 0)

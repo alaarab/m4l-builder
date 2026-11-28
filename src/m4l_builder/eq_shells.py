@@ -17,10 +17,6 @@ def _message_box(box_id: str, text: str, patching_rect: list[float]) -> dict:
     }
 
 
-def _indexed_route_outlettype(num_bands: int) -> list[str]:
-    return [""] * (num_bands + 1)
-
-
 def _indexed_route_text(num_bands: int) -> str:
     return "route " + " ".join(str(index) for index in range(num_bands))
 
@@ -115,14 +111,10 @@ def add_band_message_routers(
 
         device.add_newobj(
             route_id, f"route {spec['message']}",
-            numinlets=1, numoutlets=2,
-            outlettype=["", ""],
             patching_rect=[spec["patch_x"], spec["patch_y"], route_width, 20],
         )
         device.add_newobj(
             route_idx_id, indexed_route_text,
-            numinlets=1, numoutlets=num_bands + 1,
-            outlettype=_indexed_route_outlettype(num_bands),
             patching_rect=[spec["patch_x"], spec["patch_y"] + 25, route_idx_width, 20],
         )
 
@@ -191,8 +183,6 @@ def add_selected_band_proxy_shell(
         device.add_box(_message_box(swap_id, "$2 $1", [patch_x + 80, row_y, 46, 20]))
         device.add_newobj(
             route_idx_id, _indexed_route_text(num_bands),
-            numinlets=1, numoutlets=num_bands + 1,
-            outlettype=_indexed_route_outlettype(num_bands),
             patching_rect=[patch_x + 134, row_y, 200, 20],
         )
 
