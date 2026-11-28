@@ -127,16 +127,18 @@ def test_kweight_coeffs_eval_to_48k_reference():
 
 
 # ── the harness as a real null-test on shipped primitives ────────────────────
-# A nonzero write index catches a swap with channel zero.
-@pytest.mark.parametrize("impulse_sample", [0, 1])
+# A nonzero write index catches a swap with channel zero. The last case
+# writes before the end of the buffer and reads the impulse after wraparound.
+@pytest.mark.parametrize("impulse_sample", [0, 1, 62])
 def test_ring_delay_outputs_single_impulse_after_fixed_delay(impulse_sample: int):
+    buffer_size = 64
     delay_samples = 5
-    num_samples = 12
+    num_samples = buffer_size + 2 * delay_samples
     impulse = [0.0] * num_samples
     impulse[impulse_sample] = 1.0
     expected = [0.0] * num_samples
     expected[impulse_sample + delay_samples] = 1.0
-    code = "Param dsamps(0);\n" + ring_delay("buf", 64, input="in1", out="out1")
+    code = "Param dsamps(0);\n" + ring_delay("buf", buffer_size, input="in1", out="out1")
 
     out = GenKernel(code).run(
         inputs={"in1": impulse}, params={"dsamps": delay_samples}, num_samples=num_samples
