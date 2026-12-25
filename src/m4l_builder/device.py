@@ -646,7 +646,10 @@ class Device(CompositeWidgetsMixin, GraphContainer):
 
     def _build_assets(self):
         """Sidecars to publish with an unfrozen device."""
-        return self.assets()
+        assets = self.assets()
+        if any(asset.category == "frozen" for asset in assets):
+            raise ValueError("A frozen native external requires freeze=True")
+        return assets
 
     def build(self, output_path: str, *, validate=None, freeze: bool = False) -> int:
         """Build and write the .amxd file. Returns bytes written.

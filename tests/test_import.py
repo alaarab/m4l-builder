@@ -276,6 +276,19 @@ def _obj(box_id, text, rect, ins=1, outs=1):
             "outlettype": [""] * outs, "patching_rect": rect, "text": text}
 
 
+@pytest.mark.parametrize("names", [("build.py",), ("./custom.py",), ("a.js", "A.js")])
+def test_import_rejects_duplicate_outputs_before_writing(tmp_path, names):
+    source = _max_device(tmp_path, "Clash", [], dependency_cache=[
+        {"name": name, "type": "TEXT"} for name in names
+    ])
+    for name in names:
+        (tmp_path / name).write_bytes(b"# support file")
+    script = tmp_path / "out" / ("custom.py" if "custom" in names[0] else "build.py")
+    with pytest.raises(ValueError, match="duplicate output"):
+        import_amxd(source).write(script)
+    assert not script.parent.exists()
+
+
 def test_max_defaults_auto_width_and_empty_push_bank_import_cleanly(tmp_path, capsys):
     """Max saves devicewidth 0 (Live sizes the device) and an all-empty bank 0."""
     sub_patcher = {"fileversion": 1, "rect": [0, 0, 300, 200], "boxes": [], "lines": []}
@@ -386,3 +399,36 @@ def test_forced_import_verifies_before_replacing_existing_script(tmp_path, monke
     assert main(["import", str(source), "--out", str(target), "--force"]) == 1
     assert target.read_bytes() == b"edited"
     assert list(target.parent.iterdir()) == [target]
+
+
+def test_native_import_checks_the_frozen_build_and_preserves_bundle_parts(tmp_path, monkeypatch):
+    from m4l_builder.native.external import NativeInstrument, modal_external
+
+    external = modal_external()
+    bundle = tmp_path / "compiled" / f"{external.name}.mxo"
+    binary = bundle / "Contents/MacOS" / external.name
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"\xffexecutable")
+    (bundle / "Contents/Info.plist").write_bytes(b"plist")
+    monkeypatch.setattr(type(external), "compile", lambda self: bundle)
+    instrument = NativeInstrument("Native", 200, 120)
+    instrument.add_external(external)
+    source = tmp_path / "Native.amxd"
+    instrument.build(source, freeze=True)
+
+    result = import_amxd(source)
+    script = tmp_path / "imported" / "build.py"
+    result.write(script)
+    assert check_import(result.source, script) == []
+    target = tmp_path / "release" / source.name
+    assert main(["build", str(script), "--out", str(target)]) == 0
+    rebuilt = read_device(target)
+    assert rebuilt.frozen
+    assert rebuilt.assets == result.source.assets
+    assert rebuilt.patcher["dependency_cache"] == result.source.patcher["dependency_cache"]
+    assert not (target.parent / bundle.name).exists()
+    with pytest.raises(ValueError, match="freeze=True"):
+        rebuild_from_script(script).to_bytes()
+
+    script.write_text(script.read_text().replace("freeze=True", "freeze=False"))
+    assert any("frozen" in diff for diff in check_import(result.source, script))

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import copy
+import struct
 import warnings
 from dataclasses import replace
+from pathlib import Path
 
 from .artifact_io import _install, _installation, _relative_name
 from .constants import DEVICE_TYPE_CODES
@@ -147,7 +149,7 @@ def device_to_patcher(device, *, profile=None) -> dict:
         profile=effective_profile,
     )
     patcher["patcher"]["dependency_cache"] = [
-        asset.dependency_entry() for asset in device.assets()
+        asset.dependency_entry() for asset in device.assets() if asset.category != "frozen"
     ]
     if device._param_banks:
         patcher["patcher"]["parameters"]["parameterbanks"] = _parameter_banks_payload(device)
@@ -156,6 +158,8 @@ def device_to_patcher(device, *, profile=None) -> dict:
 
 def device_to_bytes(device, *, validate=None) -> bytes:
     """Build an AMXD binary for a device-like authoring object."""
+    if any(a.category == "frozen" for a in device.assets()):
+        raise ValueError("A frozen native external requires freeze=True")
     patcher = prepare_device_patcher(device, validate=validate)
     return build_amxd(patcher, DEVICE_TYPE_CODES[device.device_type])
 
@@ -226,6 +230,24 @@ def build_device(device, output_path: str, *, validate=None) -> int:
                            list(device._build_assets()))
 
 
+def _used_by_another_device(target: Path, script: str) -> bool:
+    """Whether a loose device beside ``target`` lists ``script`` as a dependency."""
+    from .freeze import _patcher_dict_from_payload, _read_amxd
+
+    for sibling in target.parent.iterdir():
+        if sibling == target or sibling.suffix.lower() != ".amxd" or not sibling.is_file():
+            continue
+        try:
+            _, payload, frozen = _read_amxd(str(sibling))
+            cache = [] if frozen else (
+                _patcher_dict_from_payload(payload)["patcher"].get("dependency_cache") or [])
+            if any(isinstance(dep, dict) and dep.get("name") == script for dep in cache):
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, struct.error):
+            continue  # unrelated or damaged files can't claim a script
+    return False
+
+
 def _publish_device(output_path, patcher: dict, type_code: bytes, assets: list) -> int:
     with _installation(output_path) as target:
         renamed = {}
@@ -235,7 +257,10 @@ def _publish_device(output_path, patcher: dict, type_code: bytes, assets: list) 
             path = target.parent / _relative_name(target.parent, asset.filename)
             content = asset.content
             data = content.encode(asset.encoding) if isinstance(content, str) else content
-            if path.is_file() and path.read_bytes() != data:
+            # Editing a device's own script keeps its name; only a script another
+            # device still loads forces a new one.
+            if (path.is_file() and path.read_bytes() != data
+                    and _used_by_another_device(target, asset.filename)):
                 fallback = target.parent / _relative_name(target.parent, asset.fallback_filename)
                 if fallback.exists() and fallback.read_bytes() != data:
                     raise FileExistsError(f"Conflicting display script: {fallback}")
@@ -290,11 +315,12 @@ def device_from_amxd(path: str):
 
     device.latency = patcher.get("latency", 0)
     device.is_mpe = bool(patcher.get("is_mpe"))
-    types = {dep.get("name"): dep.get("type", "TEXT")
-             for dep in patcher.get("dependency_cache", []) if isinstance(dep, dict)}
-    for filename, data in source.assets.items():
-        device.register_asset(filename, data, asset_type=types.get(filename, footer_type_for(filename)),
-                              category="js" if filename.endswith(".js") else "support")
+    types = source.asset_types
+    native_members = source.native_members
+    for name, content in source.assets.items():
+        category = "js" if name.endswith(".js") else "support"
+        device.register_asset(name, content, asset_type=types.get(name) or footer_type_for(name),
+                              category="frozen" if name in native_members else category)
     if source.missing or source.unsafe:
         warnings.warn("Unable to restore dependencies: "
                       + ", ".join(source.missing + source.unsafe), stacklevel=2)

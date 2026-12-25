@@ -187,3 +187,12 @@ def test_generated_scripts_do_not_overwrite_another_device(tmp_path, add):
         filename = source.patcher["boxes"][-1]["box"]["filename"]
         assert source.assets == {filename: (JS + "// " + name).encode()}
     assert filename.startswith("display_")
+
+
+def test_editing_a_devices_own_script_keeps_its_name(tmp_path):
+    for version in ("first", "second"):
+        device = AudioEffect("One", 200, 120)
+        device.add_jsui("display", [0, 0, 80, 80], js_code=JS + "// " + version)
+        device.build(tmp_path / "One.amxd")
+    assert {p.name for p in tmp_path.iterdir()} == {"One.amxd", "display.js"}
+    assert (tmp_path / "display.js").read_text().endswith("// second")
