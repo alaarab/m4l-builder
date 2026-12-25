@@ -153,12 +153,19 @@ def read_device(path: str | Path) -> SourceDevice:
     A frozen device carries its dependencies inside; an unfrozen one finds them
     next to the ``.amxd``. Dependencies found in neither place are ``missing``.
     """
+    return _read_device(path)
+
+
+def _read_device(path: str | Path, *, editing: bool = False) -> SourceDevice:
     path = Path(path)
     try:
         type_code, payload, frozen = _read_amxd(str(path))
-    except Exception as exc:
+    except (OSError, ValueError, struct.error) as exc:
+        if editing and isinstance(exc, OSError):
+            raise
         raise ValueError(f"{path}: not a readable .amxd ({exc})") from exc
-    if type_code not in _TYPE_BY_CODE:
+    # Device.from_amxd historically treats unknown codes as audio effects.
+    if type_code not in _TYPE_BY_CODE and not editing:
         raise ValueError(f"{path}: unknown device type code {type_code!r}")
     assets: dict[str, bytes] = {}
     try:
@@ -172,7 +179,7 @@ def read_device(path: str | Path) -> SourceDevice:
         else:
             top = _patcher_dict_from_payload(payload)
     except (ValueError, struct.error) as exc:
-        raise ValueError(f"{path}: patcher JSON could not be read ({exc})") from exc
+        raise ValueError(f"{path}: malformed patcher JSON ({exc})") from exc
     patcher = top.get("patcher") if isinstance(top, dict) else None
     if not isinstance(patcher, dict):
         raise ValueError(f"{path}: no patcher in the device")
@@ -189,12 +196,14 @@ def read_device(path: str | Path) -> SourceDevice:
             unsafe.append(name)
             continue
         sidecar = path.parent / name
-        if sidecar.is_file():
+        if not sidecar.resolve().is_relative_to(path.parent.resolve()):
+            unsafe.append(name)
+        elif sidecar.is_file():
             assets[name] = sidecar.read_bytes()
         else:
             missing.append(name)
     unlisted = [name for name in assets if name not in listed]
-    return SourceDevice(path=path, name=path.stem, device_type=_TYPE_BY_CODE[type_code],
+    return SourceDevice(path=path, name=path.stem, device_type=_TYPE_BY_CODE.get(type_code, "audio_effect"),
                         patcher=patcher, assets=assets, missing=missing, frozen=frozen,
                         unlisted=unlisted, unsafe=unsafe)
 

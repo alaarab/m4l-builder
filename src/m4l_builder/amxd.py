@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import struct
 import warnings
 
 from .artifact_io import write_artifacts
@@ -223,43 +221,13 @@ def device_from_amxd(path: str):
         MidiGenerator,
         MidiTransformation,
     )
+    from .freeze import footer_type_for
+    from .importer import _read_device
 
-    with open(path, "rb") as handle:
-        data = handle.read()
-
-    # The header is type_code(8:12) + meta_len at offset 16 (a uint32); the JSON
-    # body starts after it. Bail with an actionable error rather than a cryptic
-    # IndexError/struct.error on a truncated or non-AMXD file.
-    if len(data) < 20:
-        raise ValueError(
-            f"{path}: not a valid AMXD file (truncated: {len(data)} bytes, need >= 20)"
-        )
-
-    type_code = data[8:12]
-    type_map = {
-        b"aaaa": "audio_effect",
-        b"iiii": "instrument",
-        b"mmmm": "midi_effect",
-        b"natt": "note_transformation",
-        b"nagg": "note_generator",
-    }
-    device_type = type_map.get(type_code, "audio_effect")
-
-    meta_len = struct.unpack_from("<I", data, 16)[0]
-    json_offset = 20 + meta_len + 8
-    json_bytes = data[json_offset:].rstrip(b"\x00").rstrip(b"\n")
-    if not json_bytes:
-        raise ValueError(f"{path}: AMXD file contains no patcher JSON payload")
-    try:
-        patcher_dict = json.loads(json_bytes)
-    except json.JSONDecodeError as exc:
-        raise ValueError(
-            f"{path}: AMXD patcher JSON is malformed at byte {exc.pos}: {exc.msg}"
-        ) from exc
-
-    patcher = patcher_dict["patcher"]
-    width = patcher.get("devicewidth", patcher.get("openrect", [0, 0, 400, 170])[2])
-    height = patcher.get("openrect", [0, 0, 400, 170])[3]
+    source = _read_device(path, editing=True)
+    device_type = source.device_type
+    patcher = source.patcher
+    width, height = source.width, source.height
 
     subclass_map = {
         "audio_effect": AudioEffect,
@@ -282,6 +250,17 @@ def device_from_amxd(path: str):
         device._parameter_specs.clear()
         device._box_parameters.clear()
         device._reserved_ids.clear()
+
+    device.latency = patcher.get("latency", 0)
+    device.is_mpe = bool(patcher.get("is_mpe"))
+    types = {dep.get("name"): dep.get("type", "TEXT")
+             for dep in patcher.get("dependency_cache", []) if isinstance(dep, dict)}
+    for filename, data in source.assets.items():
+        device.register_asset(filename, data, asset_type=types.get(filename, footer_type_for(filename)),
+                              category="js" if filename.endswith(".js") else "support")
+    if source.missing or source.unsafe:
+        warnings.warn("Unable to restore dependencies: "
+                      + ", ".join(source.missing + source.unsafe), stacklevel=2)
 
     for box in patcher.get("boxes", []):
         device.add_box(box)

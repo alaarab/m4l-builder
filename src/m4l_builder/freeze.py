@@ -254,14 +254,22 @@ def device_to_frozen_bytes(device, *, validate=None) -> bytes:
 def _read_amxd(path: str) -> tuple[bytes, bytes, bool]:
     """Return ``(device_type_code, ptch_payload, is_frozen)`` for an ``.amxd``."""
     data = Path(path).read_bytes()
-    if data[:4] != b"ampf":
-        raise ValueError(f"{path}: not an .amxd file (missing 'ampf' magic)")
+    if len(data) < 20:
+        raise ValueError(f"{path}: not a valid AMXD file (truncated: {len(data)} bytes)")
     device_type_code = data[8:12]
     meta_len = struct.unpack_from("<I", data, 16)[0]
     ptch_off = 20 + meta_len
+    if len(data) <= ptch_off + 8:
+        raise ValueError(f"{path}: not a valid AMXD file (no patcher JSON payload)")
+    if data[:4] != b"ampf":
+        raise ValueError(f"{path}: not a valid AMXD file (malformed 'ampf' magic)")
     if data[ptch_off:ptch_off + 4] != b"ptch":
         raise ValueError(f"{path}: malformed container (no 'ptch' chunk)")
     ptch_len = struct.unpack_from("<I", data, ptch_off + 4)[0]
+    if not ptch_len:
+        raise ValueError(f"{path}: no patcher JSON payload")
+    if ptch_off + 8 + ptch_len > len(data):
+        raise ValueError(f"{path}: truncated 'ptch' payload")
     payload = data[ptch_off + 8:ptch_off + 8 + ptch_len]
     return device_type_code, payload, payload[:4] == b"mx@c"
 
