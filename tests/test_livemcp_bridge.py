@@ -194,3 +194,65 @@ class TestMixColor:
     def test_rgb_without_alpha_raises_valueerror(self):
         with pytest.raises(ValueError, match="RGBA"):
             _mix_color([1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0.5)
+
+
+def _run_bridge(scenario):
+    """Execute the generated server and runtime without Max or a listening socket."""
+    harness = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const {server, runtime, scenario} = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+let connect;
+const handlers = {}, requests = [], timers = new Set();
+const net = {createServer(attach) {
+    connect = attach;
+    return {on() {}, listen() {}, close() {}};
+}};
+const max = {
+    addHandler(name, fn) { handlers[name] = fn; },
+    outlet(name, text) { requests.push(JSON.parse(text)); },
+    post() {}
+};
+vm.runInNewContext(server, {
+    require(name) { return {net, "max-api": max}[name]; },
+    setTimeout(fn) { timers.add(fn); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+});
+function client() {
+    const events = {}, replies = [];
+    connect({
+        setEncoding() {},
+        on(name, fn) { events[name] = fn; },
+        write(text) { replies.push(JSON.parse(text)); }
+    });
+    return {
+        replies, close() { events.close(); },
+        send(id, type = "list_boxes") { return events.data(JSON.stringify({id, type}) + "\n"); }
+    };
+}
+function reply(payload) { handlers.bridge_response_json(JSON.stringify(payload)); }
+const responses = [];
+const context = {patcher: {}, outlet(_, name, text) { responses.push(JSON.parse(text)); }};
+vm.runInNewContext(runtime, context);
+eval("(async () => {" + scenario + "})()").catch(err => { console.error(err); process.exitCode = 1; });
+"""
+    payload = {"server": bridge_server_js(), "runtime": bridge_runtime_js(), "scenario": scenario}
+    subprocess.run(["node", "-e", harness], input=json.dumps(payload), text=True, check=True,
+                   timeout=10)
+
+
+def test_bridge_routes_overlapping_client_ids_and_preserves_zero():
+    _run_bridge("""
+        const a = client(), b = client();
+        await Promise.all([a.send(1), b.send(1), a.send(0)]);
+        const [first, second, zero] = requests;
+        assert.notEqual(first.id, second.id);
+        reply({id: second.id, result: "second"});
+        reply({id: zero.id, result: "zero"});
+        reply({id: first.id, result: "first"});
+        assert.deepEqual(a.replies, [{id: 0, result: "zero"}, {id: 1, result: "first"}]);
+        assert.deepEqual(b.replies, [{id: 1, result: "second"}]);
+        assert.equal(timers.size, 0);
+        context.bridge_request_json(JSON.stringify({id: 0, command: "unknown"}));
+        assert.equal(responses[0].id, 0);
+    """)
