@@ -1658,6 +1658,32 @@ class TestCompressor:
         assert len(boxes) > 0
         assert len(lines) > 0
 
+    @pytest.mark.parametrize("ratio,expected", [(0, 0), (1, 0), (None, 5), (4, 7.5), (20, 9.5)])
+    def test_reduction_above_default_threshold(self, ratio, expected):
+        import operator
+
+        boxes, lines = compressor("c")
+        inputs = {tuple(line["patchline"]["destination"]): line["patchline"]["source"][0]
+                  for line in lines}
+        operations = {"+~": operator.add, "-~": operator.sub, "*~": operator.mul,
+                      "/~": operator.truediv, "maximum~": max}
+
+        def value(box_id):
+            if box_id.startswith("c_adb_"):
+                return -10.0
+            op, *args = _find_box(boxes, box_id)["text"].split()
+            left = value(inputs[box_id, 0]) if (box_id, 0) in inputs else 0
+            if box_id.startswith("c_ratio_") and ratio is not None:
+                right = ratio
+            elif (box_id, 1) in inputs:
+                right = value(inputs[box_id, 1])
+            else:
+                right = float(args[0])
+            return operations[op](left, right)
+
+        for ch in ("l", "r"):
+            assert value(inputs[f"c_clip_{ch}", 0]) == pytest.approx(expected)
+
     def test_stereo_abs_objects(self):
         boxes, _ = compressor("comp")
         for ch in ("l", "r"):

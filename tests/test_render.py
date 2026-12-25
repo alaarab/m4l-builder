@@ -147,7 +147,9 @@ def _with_box(add) -> AudioEffect:
     (lambda d: d.add_newobj("smooth", "slide~ 10 10", numinlets=3, numoutlets=1,
                             outlettype=["signal"]),
      r"box 'smooth' \[slide~ 10 10\]: not an object the renderer can run"),
-    (lambda d: d.add_dsp(*gen_codebox("flat", "out1 = in1 * 0.5;")) or "flat_gen",
+    (lambda d: d.add_box({"box": {"id": "flat_gen", "maxclass": "newobj", "text": "gen~",
+                                  "numinlets": 1, "numoutlets": 1, "outlettype": ["signal"],
+                                  "code": "out1 = in1 * 0.5;"}}),
      r"box 'flat_gen' \[gen~\]: has a flat `code` attribute.*passes the audio through dry"),
     (lambda d: d.embed_gendsp("tbl", 'Buffer b("tbl");\nout1 = in1 * peek(b, 0);', 1, 1,
                               [0, 0, 80, 20]),
@@ -254,3 +256,11 @@ def test_summary_levels_and_bands_of_a_full_scale_sine():
     assert row["bands_db"]["500-2k Hz"] == pytest.approx(-3.01, abs=0.05)
     others = [v for name, v in row["bands_db"].items() if name != "500-2k Hz"]
     assert max(others) < -40.0
+
+
+def test_gen_codebox_processes_audio_after_serialization(tmp_path):
+    device = _with_box(lambda d: d.add_dsp(*gen_codebox("half", "out1 = in1 * 0.5;")) or "half_gen")
+    path = tmp_path / "Half.amxd"
+    device.build(path)
+    result = render(path, [[0.5, -0.25]])
+    assert result.output == [[0.25, -0.125], [0.25, -0.125]]
