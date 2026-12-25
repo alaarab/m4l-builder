@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import json
 import math
 import os
@@ -36,6 +37,7 @@ import traceback
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -115,11 +117,16 @@ def run_build_script(script: str | os.PathLike, redirect: Redirect | None = None
 
     builds: list[ScriptBuild] = []
     original_build = Device.build
+    publish: Callable[[], int] | None = None
 
     def intercepted(self, output_path, *, validate=None, freeze=False):
+        nonlocal publish
         record = ScriptBuild(self, os.fspath(output_path))
         target = redirect(self, record.requested_path) if redirect else record.requested_path
-        if target is not None:
+        if isinstance(redirect, _SingleOutput):
+            record.bytes_written, publish = redirect.stage(self, validate, freeze)
+            record.written_path = target
+        elif target is not None:
             record.bytes_written = original_build(self, target, validate=validate,
                                                   freeze=freeze)
             record.written_path = str(target)
@@ -138,6 +145,9 @@ def run_build_script(script: str | os.PathLike, redirect: Redirect | None = None
         Device.build = original_build  # type: ignore[method-assign]
 
     if builds:
+        if isinstance(redirect, _SingleOutput) and publish is not None:
+            redirect.check_count()
+            builds[0].bytes_written = publish()
         return builds
 
     # No build() call: fall back to the guidelines convention.
@@ -163,22 +173,51 @@ def _user_library_target(device: Device, _requested: str | None) -> str:
     return device_output_path(device.name, device.device_type, create_dirs=False)
 
 
+class _SingleOutput:
+    """Snapshot a build call, but wait for the script to finish before installing."""
+
+    def __init__(self, out: str):
+        self.out = out
+        self.count = 0
+
+    def __call__(self, device: Device, requested: str | None) -> str:
+        self.count += 1
+        self.check_count()
+        return self.out
+
+    def check_count(self) -> None:
+        if self.count > 1:
+            raise ScriptError(
+                f"--out {self.out} names one file but the script builds more than one "
+                "device; pass a directory instead"
+            )
+
+    def stage(self, device: Device, validate, freeze: bool) -> tuple[int, Callable[[], int]]:
+        from .amxd import _publish_device, prepare_device_patcher
+        from .artifact_io import write_artifacts
+        from .constants import DEVICE_TYPE_CODES
+        from .container import build_amxd
+
+        if freeze:
+            data = device.to_bytes(validate=validate, freeze=True)
+
+            return len(data), partial(write_artifacts, self.out, data)
+
+        patcher = copy.deepcopy(prepare_device_patcher(device, validate=validate))
+        assets = [copy.copy(asset) for asset in device._build_assets()]
+        type_code = DEVICE_TYPE_CODES[device.device_type]
+
+        publish = partial(_publish_device, self.out, patcher, type_code, assets)
+        return len(build_amxd(patcher, type_code)), publish
+
+
 def _out_redirect(out: str) -> Redirect:
-    """--out FILE.amxd writes the single device there; any other --out is a
-    directory that keeps each build's own file name."""
+    """--out FILE.amxd accepts a single build; otherwise keep each file name."""
     out_path = Path(out)
-    files_written = 0
+    if out_path.suffix.lower() == ".amxd":
+        return _SingleOutput(out)
 
     def redirect(device: Device, requested: str | None) -> str:
-        nonlocal files_written
-        if out_path.suffix.lower() == ".amxd":
-            files_written += 1
-            if files_written > 1:
-                raise ScriptError(
-                    f"--out {out} names one file but the script builds more than one "
-                    f"device; pass a directory instead"
-                )
-            return str(out_path)
         name = Path(requested).name if requested else f"{device.name}.amxd"
         return str(out_path / name)
 

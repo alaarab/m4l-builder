@@ -644,6 +644,10 @@ class Device(CompositeWidgetsMixin, GraphContainer):
             return device_to_frozen_bytes(self, validate=validate)
         return device_to_bytes(self, validate=validate)
 
+    def _build_assets(self):
+        """Sidecars to publish with an unfrozen device."""
+        return self.assets()
+
     def build(self, output_path: str, *, validate=None, freeze: bool = False) -> int:
         """Build and write the .amxd file. Returns bytes written.
 

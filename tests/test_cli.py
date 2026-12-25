@@ -374,3 +374,74 @@ def test_watch_live_reports_a_refused_reload_and_carries_on(
     out = capsys.readouterr().out
     assert out.count("live: not reloaded: replace_device: Browser item not found") == 2
     assert out.rstrip().endswith("stopped")
+
+
+@pytest.mark.parametrize("freeze", [False, True])
+def test_read_only_native_capture_never_compiles_or_writes(tmp_path, monkeypatch, freeze):
+    from m4l_builder.native.external import NativeExternal
+
+    target = tmp_path / "original.amxd"
+    target.write_bytes(b"unchanged")
+    script = _write(tmp_path / "native.py", f"""
+        from m4l_builder.native.external import NativeInstrument, modal_external
+        instrument = NativeInstrument("Native", 200, 120)
+        instrument.add_external(modal_external())
+        instrument.build({str(target)!r}, freeze={freeze})
+    """)
+
+    def fail_compile(self):
+        pytest.fail("read-only capture tried to compile")
+
+    monkeypatch.setattr(NativeExternal, "compile", fail_compile)
+    records = cli.run_build_script(script, lambda *_: None)
+    assert [r.device.name for r in records] == ["Native"]
+    assert target.read_bytes() == b"unchanged"
+
+
+def test_redirected_native_build_only_writes_to_destination(tmp_path):
+    original = tmp_path / "original.amxd"
+    script = _write(tmp_path / "native.py", f"""
+        from m4l_builder.native.external import NativeInstrument
+        NativeInstrument("Native", 200, 120).build({str(original)!r})
+    """)
+    destination = tmp_path / "new.amxd"
+    assert main(["build", str(script), "--out", str(destination)]) == 0
+    assert destination.read_bytes()[8:12] == b"iiii"
+    assert not original.exists()
+
+
+def test_rejected_single_output_leaves_existing_release_and_scripts_untouched(tmp_path):
+    target = tmp_path / "Release.amxd"
+    target.write_bytes(b"original")
+    sidecar = tmp_path / "fixed.js"
+    sidecar.write_bytes(b"original script")
+    script = _write(tmp_path / "two.py", """
+        from m4l_builder import AudioEffect
+        first = AudioEffect("First", 100, 100)
+        first.register_asset("fixed.js", "replacement")
+        first.build("first.amxd")
+        AudioEffect("Second", 100, 100).build("second.amxd")
+    """)
+    assert main(["build", str(script), "--out", str(target)]) == 1
+    assert target.read_bytes() == b"original"
+    assert sidecar.read_bytes() == b"original script"
+
+
+@pytest.mark.parametrize("freeze", [False, True])
+def test_single_output_preserves_state_at_build_call(tmp_path, freeze):
+    from m4l_builder.importer import read_device
+
+    target = tmp_path / "Release.amxd"
+    script = _write(tmp_path / "one.py", f"""
+        from m4l_builder import AudioEffect
+        device = AudioEffect("First", 100, 100)
+        device.register_asset("fixed.js", "original")
+        assert device.build("first.amxd", freeze={freeze}) > 0
+        device.register_asset("fixed.js", "later")
+        device.add_panel("later", [0, 0, 100, 100])
+    """)
+    assert main(["build", str(script), "--out", str(target)]) == 0
+    saved = read_device(target)
+    assert saved.frozen == freeze
+    assert saved.assets == {"fixed.js": b"original"}
+    assert len(saved.patcher["boxes"]) == 2

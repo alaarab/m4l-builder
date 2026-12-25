@@ -222,7 +222,11 @@ def _rename_scripts(patcher: dict, names: dict[str, str]) -> None:
 def build_device(device, output_path: str, *, validate=None) -> int:
     """Keep generated script names unless another device uses different code."""
     patcher = prepare_device_patcher(device, validate=validate)
-    assets = list(device.assets())
+    return _publish_device(output_path, patcher, DEVICE_TYPE_CODES[device.device_type],
+                           list(device._build_assets()))
+
+
+def _publish_device(output_path, patcher: dict, type_code: bytes, assets: list) -> int:
     with _installation(output_path) as target:
         renamed = {}
         for i, asset in enumerate(assets):
@@ -240,7 +244,7 @@ def build_device(device, output_path: str, *, validate=None) -> int:
         if renamed:
             patcher = copy.deepcopy(patcher)
             _rename_scripts(patcher["patcher"], renamed)
-        data = build_amxd(patcher, DEVICE_TYPE_CODES[device.device_type])
+        data = build_amxd(patcher, type_code)
         return _install(target, data, assets=assets)
 
 
