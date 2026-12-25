@@ -445,3 +445,32 @@ def test_single_output_preserves_state_at_build_call(tmp_path, freeze):
     assert saved.frozen == freeze
     assert saved.assets == {"fixed.js": b"original"}
     assert len(saved.patcher["boxes"]) == 2
+
+
+def test_watch_busy_startup_still_builds_and_closes_client(tmp_path, monkeypatch, capsys):
+    from m4l_builder.live_reload import TIMED_OUT
+
+    closed = []
+
+    def busy(self, command, params=None):
+        raise cli.LiveCommandError(f"{command}: {TIMED_OUT}")
+
+    monkeypatch.setattr(cli.LiveClient, "call", busy)
+    monkeypatch.setattr(cli.LiveClient, "close", lambda self: closed.append(self))
+    assert _watch_two_saves(tmp_path, monkeypatch, ["--live"]) == 0
+    output = capsys.readouterr().out
+    assert TIMED_OUT in output
+    assert output.count("built Live One ->") == 2
+    assert len(closed) == 1
+
+
+def test_watch_interrupt_during_probe_closes_client(tmp_path, monkeypatch):
+    closed = []
+
+    def interrupt(self, command, params=None):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.LiveClient, "call", interrupt)
+    monkeypatch.setattr(cli.LiveClient, "close", lambda self: closed.append(self))
+    assert cli.watch(tmp_path / "build.py", live=True) == 0
+    assert len(closed) == 1

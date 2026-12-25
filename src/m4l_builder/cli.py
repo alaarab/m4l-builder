@@ -793,7 +793,7 @@ class _LiveReloader:
     def check(self) -> None:
         try:
             self.client.call("get_session_info")
-        except LiveUnavailable as exc:
+        except (LiveUnavailable, LiveCommandError) as exc:
             self._unreachable(exc)
         else:
             self.reachable = True
@@ -819,7 +819,7 @@ class _LiveReloader:
         for warning in result.warnings:
             print(f"           live: {warning}")
 
-    def _unreachable(self, exc: LiveUnavailable) -> None:
+    def _unreachable(self, exc: LiveUnavailable | LiveCommandError) -> None:
         if self.reachable is False:
             print("           live: still can't reach LiveMCP; built only")
         else:
@@ -843,9 +843,9 @@ def watch(script: str | os.PathLike, *, out: str | None = None, interval: float 
     last_mtime: float | None = None
     reloader = _LiveReloader(LiveClient(port=live_port)) if live else None
     print(f"watching {path} (Ctrl-C to stop)", flush=True)
-    if reloader:
-        reloader.check()
     try:
+        if reloader:
+            reloader.check()
         while True:
             try:
                 mtime: float | None = path.stat().st_mtime
