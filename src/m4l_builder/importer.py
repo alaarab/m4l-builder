@@ -1681,7 +1681,7 @@ def patcher_differences(source: dict, rebuilt: dict, *,
 
 def check_import(source: SourceDevice, script_path: str | Path) -> list[str]:
     """Run the written script and list how its device differs from ``source``."""
-    from .amxd import device_to_patcher
+    from .amxd import prepare_device_patcher
 
     if source.native_members:
         # Only the script's actual build call determines whether the bundle is frozen.
@@ -1706,10 +1706,14 @@ def check_import(source: SourceDevice, script_path: str | Path) -> list[str]:
         return diffs
 
     device = rebuild_from_script(script_path)
+    try:
+        rebuilt = prepare_device_patcher(device)["patcher"]
+    except ValueError as exc:
+        return [f"cannot build the imported device: {exc}"]
     diffs = []
     if device.device_type != source.device_type:
         diffs.append(f"device type: {source.device_type} != {device.device_type}")
-    diffs += patcher_differences(source.patcher, device_to_patcher(device)["patcher"],
+    diffs += patcher_differences(source.patcher, rebuilt,
                                  extra_dependencies=set(source.unlisted))
     rebuilt_assets = {}
     for asset in device.assets():

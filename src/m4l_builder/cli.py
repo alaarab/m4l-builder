@@ -133,14 +133,18 @@ def run_build_script(script: str | os.PathLike, redirect: Redirect | None = None
         builds.append(record)
         return record.bytes_written
 
+    device = None
     Device.build = intercepted  # type: ignore[method-assign]
     try:
         with _script_context(path), _silenced(quiet):
             namespace = runpy.run_path(str(path), run_name="__main__")
+            if not builds:
+                device = namespace.get("device")
+                if not isinstance(device, Device) and callable(namespace.get("build_device")):
+                    device = namespace["build_device"]()
     except SystemExit as exc:
         if exc.code not in (None, 0):
             raise ScriptError(f"{script}: exited with status {exc.code}") from exc
-        namespace = {}
     finally:
         Device.build = original_build  # type: ignore[method-assign]
 
@@ -151,9 +155,6 @@ def run_build_script(script: str | os.PathLike, redirect: Redirect | None = None
         return builds
 
     # No build() call: fall back to the guidelines convention.
-    device = namespace.get("device")
-    if not isinstance(device, Device) and callable(namespace.get("build_device")):
-        device = namespace["build_device"]()
     if not isinstance(device, Device):
         raise ScriptError(
             f"{script}: built no device (call device.build(path), or define a "
@@ -382,11 +383,15 @@ def _gen_sources(device: Device) -> Iterator[tuple[str, dict]]:
 
 def lint_device(device: Device) -> list:
     """Build validation + box lint + GenExpr lint, as ``ValidationIssue`` rows."""
-    from .amxd import WIRING_INTEGRITY_CODES, collect_build_issues
+    from .amxd import WIRING_INTEGRITY_CODES, _assert_sidecars_registered, collect_build_issues
     from .gen_lint import lint_genexpr
     from .validation import ValidationIssue
 
     issues = []
+    try:
+        _assert_sidecars_registered(device, device.boxes)
+    except ValueError as exc:
+        issues.append(ValidationIssue("missing-sidecar", str(exc), "error"))
     for issue in collect_build_issues(device):
         # A wiring-integrity rule blocks every default build, so report it as one.
         if issue.code in WIRING_INTEGRITY_CODES and issue.severity != "error":
@@ -744,7 +749,7 @@ def _finite_json(value):
 
 
 def _cmd_render(args) -> int:
-    from .render import check_finite, check_not_dry, render
+    from .render import check_finite, check_not_dry, check_output, render
 
     target = Path(args.target)
     source = _render_source(target, args.device)
@@ -771,7 +776,8 @@ def _cmd_render(args) -> int:
                   + (f", {clipped} sample(s) clipped to full scale)" if clipped else ")"))
     if args.check:
         sys.stdout.flush()
-        failed = [c for c in (dry, check_finite(result)) if c is not None and not c]
+        output = None if silent_in or args.allow_silence else check_output(result)
+        failed = [c for c in (dry, output, check_finite(result)) if c is not None and not c]
         for check in failed:
             print(f"m4l render: check failed: {check}", file=sys.stderr)
         return 1 if failed else 0
@@ -970,7 +976,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--strict", action="store_true",
                    help="refuse approximate gen constructs instead of noting them")
     p.add_argument("--check", action="store_true",
-                   help="exit 1 if the output is a dry copy of the input or has NaN/Inf")
+                   help="exit 1 for dry, unexpectedly silent or non-finite output")
+    p.add_argument("--allow-silence", action="store_true",
+                   help="allow intentional muting during --check")
     p.add_argument("--json", action="store_true", help="print the summary as JSON")
     p.set_defaults(func=_cmd_render)
     return parser

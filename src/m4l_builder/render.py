@@ -48,7 +48,7 @@ import struct
 import sys
 import wave
 from array import array
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,6 +67,7 @@ __all__ = [
     "write_wav",
     "summarize",
     "check_not_dry",
+    "check_output",
     "check_identity",
     "check_silent",
     "check_finite",
@@ -330,7 +331,7 @@ class _Patch:
         content = self.files.get(filename)
         if content is None and self.search_dir is not None:
             candidate = self.search_dir / filename
-            if candidate.is_file():
+            if candidate.resolve().is_relative_to(self.search_dir.resolve()) and candidate.is_file():
                 content = candidate.read_bytes()
         if isinstance(content, bytes):
             return content.decode("utf-8", "replace")
@@ -356,18 +357,10 @@ def _load(source: Any) -> _Patch:
     path = Path(source)
     if path.suffix.lower() != ".amxd":
         raise RenderError(f"{path}: render takes a Device or an .amxd file")
-    from .freeze import _patcher_dict_from_payload, _read_amxd, extract_frozen_amxd
+    from .importer import read_device
 
-    _code, payload, frozen = _read_amxd(str(path))
-    files: dict[str, bytes | str] = {}
-    if frozen:
-        bundled = extract_frozen_amxd(path.read_bytes())
-        device_json = next(iter(bundled.values()))
-        files = dict(list(bundled.items())[1:])
-        patcher = _patcher_dict_from_payload(device_json)
-    else:
-        patcher = _patcher_dict_from_payload(payload)
-    return _patch_from_container(path.stem, patcher.get("patcher", patcher), files,
+    device = read_device(path)
+    return _patch_from_container(device.name, device.patcher, device.assets,
                                  search_dir=path.parent)
 
 
@@ -490,6 +483,7 @@ class _Renderer:
         self._applied_by: dict[str, str] = {}  # applied name -> param box or gen~ id
         self._reached: set[str] = set()        # param boxes and gen~ boxes on the path
         self._signals: dict[tuple[str, int], list[float]] = {}
+        self._remaining: Counter[tuple[str, int]] = Counter()
         self._gen_out: dict[str, dict[int, list[float]]] = {}
         self._gens: dict[str, _Gen] = {}
         self._active: list[str] = []
@@ -690,7 +684,7 @@ class _Renderer:
             if not self._is_signal_source(src, so):
                 continue
             sig = self.signal(src, so)
-            total = list(sig) if total is None else [a + b for a, b in zip(total, sig, strict=True)]
+            total = sig if total is None else [a + b for a, b in zip(total, sig, strict=True)]
         return total
 
     def _control_sources(self, box_id: str, inlet: int) -> list[tuple[str, int]]:
@@ -707,6 +701,9 @@ class _Renderer:
                 self._leave(box_id)
             if box_id not in self.order:
                 self.order.append(box_id)
+        self._remaining[key] -= 1
+        if self._remaining[key] <= 0:
+            return self._signals.pop(key)
         return self._signals[key]
 
     def _constant(self, value: float) -> list[float]:
@@ -722,8 +719,8 @@ class _Renderer:
                 raise self._unsupported(box_id, f"outlet {outlet} is not an audio input")
             channel = chans[outlet] - 1
             if channel < len(self.inputs):
-                return list(self.inputs[channel])
-            return list(self.inputs[-1]) if self.inputs else self._constant(0.0)
+                return self.inputs[channel]
+            return self.inputs[-1] if self.inputs else self._constant(0.0)
         if head == "gen~":
             return self._gen_outlet(box_id, outlet)
         if head in ("line~", "sig~"):
@@ -871,7 +868,7 @@ class _Renderer:
                 raise self._unsupported(box_id, f"gen_sim cannot run its codebox: {exc}") from exc
             outputs: dict[int, list[float]] = {}
             for out_idx, sources in gen.outputs.items():
-                total = self._constant(0.0)
+                total: list[float] | None = None
                 for kind, k in sources:
                     if kind == "out":
                         part = result[f"out{k}"]
@@ -879,10 +876,13 @@ class _Renderer:
                         part = inlet_signals.get(k)
                         if part is None:
                             part = self._inlet_signal(box_id, k) or self._constant(0.0)
-                    total = [a + b for a, b in zip(total, part, strict=True)]
-                outputs[out_idx] = total
+                            inlet_signals[k] = part
+                    total = part if total is None else [
+                        a + b for a, b in zip(total, part, strict=True)]
+                if total is not None and self._remaining[box_id, out_idx]:
+                    outputs[out_idx] = total
             self._gen_out[box_id] = outputs
-        return self._gen_out[box_id].get(outlet) or self._constant(0.0)
+        return self._gen_out[box_id].pop(outlet, None) or self._constant(0.0)
 
     # -- top level --------------------------------------------------------- #
 
@@ -896,13 +896,29 @@ class _Renderer:
                               f"({', '.join(outs)}); only one is rendered")
         out_id = outs[0]
         chans = [int(a) for a in _words(self.patch.boxes[out_id])[1:] if a.isdigit()] or [1, 2]
-        result = []
+        if not any(self.into.get((out_id, i)) for i in range(len(chans))):
+            raise RenderError(f"{self.patch.name}: plugout~ is disconnected")
+        # Only consumers upstream of plugout~ will read a buffer. A branch to
+        # a meter or other display must not keep a song-length signal alive.
+        upstream: dict[str, list[tuple[str, int]]] = defaultdict(list)
+        for (dst, _), sources in self.into.items():
+            upstream[dst].extend(sources)
+        pending = [out_id]
+        while pending:
+            sources = upstream.pop(pending.pop(), [])
+            self._remaining.update(sources)
+            pending.extend(src for src, _ in sources)
+
+        result: Channels = []
         for inlet in range(len(chans)):
             if self._control_sources(out_id, inlet):
                 src = self._control_sources(out_id, inlet)[0][0]
                 raise self._unsupported(src, "is wired into plugout~ but is not a signal "
                                              "object the renderer can run")
             sig = self._inlet_signal(out_id, inlet)
+            # Render exposes independently mutable input and output channels.
+            if sig is not None and any(sig is ch for ch in self.inputs + result):
+                sig = list(sig)
             result.append(sig if sig is not None else self._constant(0.0))
         self.order.append(out_id)
         for name, owner in self._applied_by.items():
@@ -984,7 +1000,9 @@ def render(source: Any, signal: str | os.PathLike | Sequence[Sequence[float]] = 
     length = max((len(ch) for ch in audio), default=0)
     if not length:
         raise RenderError("the input signal is empty")
-    audio = [ch + [0.0] * (length - len(ch)) for ch in audio]
+    for ch in audio:
+        if len(ch) < length:
+            ch.extend([0.0] * (length - len(ch)))
     renderer = _Renderer(patch, params or {}, rate, audio, seed, strict)
     output = renderer.run()
     result = Render(patch.name, rate, audio, output, dict(renderer.applied),
@@ -1068,6 +1086,12 @@ def check_silent(result: Render, *, floor_db: float = -120.0) -> Check:
                  f"output peak {_db(peak):.1f} dBFS (floor {floor_db:g})")
 
 
+def check_output(result: Render) -> Check:
+    """Engaged processing produces some output for a non-silent input."""
+    present = any(v != 0.0 and math.isfinite(v) for ch in result.output for v in ch)
+    return Check("output", present, "signal present" if present else "no nonzero finite output")
+
+
 def check_finite(result: Render) -> Check:
     """No NaN or infinity anywhere in the output."""
     bad = sum(1 for ch in result.output for v in ch if not math.isfinite(v))
@@ -1090,10 +1114,11 @@ class Audit(list):
 
 def audit(source: Any, *, engaged: Mapping[str, Any] | None = None,
           bypass: Mapping[str, Any] | None = None, seconds: float = 0.25,
-          samplerate: float = 48000.0) -> Audit:
+          samplerate: float = 48000.0, allow_silence: bool = False) -> Audit:
     """The standard battery, for tests: ``assert audit(device, ...), str(...)``.
 
-    * with ``engaged`` params, noise at -6 dBFS: the output is not dry;
+    * with ``engaged`` params, noise at -6 dBFS: the output changes and carries
+      signal (unless ``allow_silence=True`` for intentional mutes);
     * with ``engaged`` params, silence in: silence out;
     * with ``engaged`` params, full-scale noise, sine and impulse: no NaN/Inf;
     * with ``bypass`` params (when given), noise: output == input.
@@ -1105,7 +1130,11 @@ def audit(source: Any, *, engaged: Mapping[str, Any] | None = None,
         return render(source, kind, params=chosen, seconds=seconds,
                       samplerate=samplerate, level_db=level)
 
-    checks.append(_named(check_not_dry(run("noise", engaged, -6.0)), "engaged"))
+    processed = run("noise", engaged, -6.0)
+    checks.append(_named(check_not_dry(processed), "engaged"))
+    if not allow_silence:
+        checks.append(_named(check_output(processed), "engaged"))
+    del processed
     checks.append(_named(check_silent(run("silence", engaged, 0.0)), "silence in"))
     for kind in ("noise", "sine", "impulse"):
         checks.append(_named(check_finite(run(kind, engaged, 0.0)), f"full-scale {kind}"))

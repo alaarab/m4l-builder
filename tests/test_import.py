@@ -305,6 +305,19 @@ def test_max_defaults_auto_width_and_empty_push_bank_import_cleanly(tmp_path, ca
     assert rebuild_from_script(script).width == 280  # the content's right edge
 
 
+def test_inspect_and_preview_use_import_dimensions_for_frozen_devices(tmp_path, capsys):
+    source = _max_device(tmp_path, "Auto", [
+        {"id": "label", "maxclass": "live.comment", "presentation": 1,
+         "presentation_rect": [20, 0, 100, 20], "text": "Hello"},
+    ])
+    freeze_amxd_file(str(source))
+    assert main(["inspect", str(source), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["size"] == [120, 169]
+    svg = tmp_path / "auto.svg"
+    assert main(["preview", str(source), "--no-frame", "--out", str(svg)]) == 0
+    assert "Hello" in svg.read_text()
+
+
 def test_check_catches_swapped_wiring_between_identical_boxes(tmp_path):
     rect = [10, 100, 40, 22]
     source = _max_device(tmp_path, "Swap", [
@@ -323,6 +336,20 @@ def test_check_catches_swapped_wiring_between_identical_boxes(tmp_path):
     assert swapped != text
     script.write_text(swapped)
     assert check_import(read_device(source), script)
+
+
+def test_missing_unlisted_script_fails_import_verification_and_lint(tmp_path, capsys):
+    source = _max_device(tmp_path, "Missing", [
+        {"id": "view", "maxclass": "jsui", "filename": "missing.js",
+         "numinlets": 1, "numoutlets": 0, "patching_rect": [0, 0, 100, 100]},
+    ])
+    script = tmp_path / "out" / "build.py"
+    assert main(["import", str(source), "--out", str(script)]) == 1
+    assert "missing.js" in capsys.readouterr().out
+    for path in (source, script):
+        assert main(["lint", str(path)]) == 1
+        report = capsys.readouterr().out
+        assert "E missing-sidecar" in report and "missing.js" in report
 
 
 def test_frozen_files_the_dependency_list_omits_are_carried(tmp_path):

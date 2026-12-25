@@ -102,6 +102,31 @@ def test_build_accepts_a_module_level_device_and_defaults_to_the_user_library(
     assert (user_library / "Presets/MIDI Effects/Max MIDI Effect/Plain.amxd").is_file()
 
 
+def test_factory_builds_use_script_context_and_redirect_once(tmp_path, capsys):
+    _write(tmp_path / "factory_settings.py", 'NAME = "Factory"')
+    script = _write(tmp_path / "factory.py", """
+        from pathlib import Path
+        from m4l_builder import AudioEffect
+
+        def build_device():
+            from factory_settings import NAME
+            print("factory output")
+            effect = AudioEffect(NAME, 100, 100)
+            effect.add_line("obj-plugin", 0, "obj-plugout", 0)
+            effect.build(Path(__file__).with_name("unwanted.amxd"))
+            return effect
+    """)
+    assert main(["lint", str(script)]) == 0
+    assert main(["preview", str(script), "--out", str(tmp_path)]) == 0
+    out = tmp_path / "redirected.amxd"
+    assert main(["build", str(script), "--out", str(out)]) == 0
+    assert out.read_bytes()[:4] == b"ampf"
+    capsys.readouterr()
+    assert main(["render", str(script), "--seconds", "0.01", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["device"] == "Factory"
+    assert not (tmp_path / "unwanted.amxd").exists()
+
+
 def test_build_reports_a_script_that_builds_nothing(tmp_path, capsys):
     empty = _write(tmp_path / "empty.py", "x = 1\n")
     assert main(["build", str(empty)]) == 1
@@ -438,7 +463,7 @@ def test_single_output_preserves_state_at_build_call(tmp_path, freeze):
         device.register_asset("fixed.js", "original")
         assert device.build("first.amxd", freeze={freeze}) > 0
         device.register_asset("fixed.js", "later")
-        device.add_panel("later", [0, 0, 100, 100])
+        device.add_panel("later", [0, 0, 100, 100], bgcolor=[0, 0, 0, 1])
     """)
     assert main(["build", str(script), "--out", str(target)]) == 0
     saved = read_device(target)
