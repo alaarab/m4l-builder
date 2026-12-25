@@ -25,7 +25,7 @@ m4l import DEVICE.amxd [--out PATH] [--force] [--no-check]
 - `--out` is the script path, or a folder to write `build.py` into. The
   default is `<name>/build.py`.
 - Support files (scripts, `.gendsp` files) are written next to the script.
-- Nothing is overwritten unless you pass `--force`.
+- Nothing is overwritten unless you pass `--force`. Forced imports stage the script and support files together and run the round-trip check before replacing the existing files.
 - `--no-check` skips the round-trip check described below.
 
 ## What you get

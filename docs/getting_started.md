@@ -69,7 +69,7 @@ Recipes are pre-wired sections you drop onto a device. For example, a complete
 generative MIDI note generator is a few lines:
 
 ```python
-from m4l_builder import MidiEffect, COOL
+from m4l_builder import COOL, MidiEffect, device_output_path
 from m4l_builder.recipes import generative_midi_stage
 
 device = MidiEffect("Sparkle", 200, 140, theme=COOL)
@@ -78,7 +78,7 @@ generative_midi_stage(device, "gen",
                       rate_rect=[24, 40, 56, 56],
                       density_rect=[110, 40, 56, 56],
                       low=48, high=72, scale="minor")
-device.build(device_output_path("Sparkle"))
+device.build(device_output_path("Sparkle", device.device_type))
 ```
 
 DSP blocks return `(boxes, lines)` tuples you compose with `add_dsp`:
