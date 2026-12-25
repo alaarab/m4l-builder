@@ -196,3 +196,16 @@ def test_editing_a_devices_own_script_keeps_its_name(tmp_path):
         device.build(tmp_path / "One.amxd")
     assert {p.name for p in tmp_path.iterdir()} == {"One.amxd", "display.js"}
     assert (tmp_path / "display.js").read_text().endswith("// second")
+
+
+def test_a_volume_without_locks_can_still_be_built_to(tmp_path, monkeypatch):
+    import errno
+
+    fcntl = pytest.importorskip("fcntl")
+
+    def unsupported(*_):
+        raise OSError(errno.ENOTSUP, "locks not supported")
+
+    monkeypatch.setattr(fcntl, "flock", unsupported)
+    AudioEffect("One", 200, 120).build(tmp_path / "One.amxd")
+    assert [p.name for p in tmp_path.iterdir()] == ["One.amxd"]

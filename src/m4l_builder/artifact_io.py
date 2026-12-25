@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -28,6 +29,11 @@ def _publication_lock(folder: Path):
             fd = os.open(folder, os.O_RDONLY)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                # Some network volumes have no locks. Build there without one.
+                if exc.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK):
+                    os.close(fd)
+                    raise
             except BaseException:
                 os.close(fd)
                 raise
