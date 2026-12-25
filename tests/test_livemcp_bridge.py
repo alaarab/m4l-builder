@@ -256,3 +256,66 @@ def test_bridge_routes_overlapping_client_ids_and_preserves_zero():
         context.bridge_request_json(JSON.stringify({id: 0, command: "unknown"}));
         assert.equal(responses[0].id, 0);
     """)
+
+
+def test_bridge_ignores_late_replies_after_disconnect_and_timeout():
+    _run_bridge("""
+        const a = client(), b = client();
+        await a.send(1);
+        a.close();
+        assert.equal(timers.size, 0);
+        await b.send(1);
+        reply({id: requests[0].id, result: "closed"});
+        assert.deepEqual(b.replies, []);
+        const [timeout] = timers;
+        timers.delete(timeout);
+        timeout();
+        assert.equal(b.replies[0].error.code, "max/bridge-timeout");
+        assert.equal(b.replies[0].id, 1);
+        await b.send(1);
+        reply({id: requests[1].id, result: "late"});
+        reply({id: requests[2].id, result: "current"});
+        assert.equal(b.replies.length, 2);
+        assert.deepEqual(b.replies[1], {id: 1, result: "current"});
+        assert.deepEqual(a.replies, []);
+        assert.equal(timers.size, 0);
+    """)
+
+
+def test_bridge_failed_forward_cancels_timeout_and_reports_one_error():
+    _run_bridge("""
+        const a = client();
+        max.outlet = async () => { throw Error("runtime unavailable"); };
+        await a.send("request");
+        assert.equal(a.replies.length, 1);
+        assert.equal(a.replies[0].id, "request");
+        assert.equal(a.replies[0].error.code, "max/bridge-forward-failed");
+        assert.equal(timers.size, 0);
+    """)
+
+
+def test_bridge_returns_runtime_errors_for_failed_edits_and_saves():
+    _run_bridge("""
+        context.LiveAPI = function() {
+            this.id = 42;
+            this.type = "MaxDevice";
+            this.get = () => null;
+        };
+        const a = client();
+        async function run(type, params, code) {
+            await a.send(0, type);
+            const request = requests.pop();
+            context.bridge_request_json(JSON.stringify({...request, params}));
+            reply(responses.pop());
+            const response = a.replies.pop();
+            assert.equal(response.id, 0);
+            assert.equal(response.status, "error");
+            assert.equal(response.error.code, code);
+        }
+        await run("set_box_attrs", {box_id: "absent"}, "max/box-not-found");
+        await run("save_device", {}, "max/save-requires-path");
+        context.patcher.filepath = "Device.amxd";
+        context.patcher.message = () => { throw Error("write failed"); };
+        await run("save_device", {}, "max/bridge-runtime-failure");
+        assert.equal(timers.size, 0);
+    """)

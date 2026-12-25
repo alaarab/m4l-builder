@@ -31,5 +31,5 @@ class Asset:
         if isinstance(self.content, bytes):
             path.write_bytes(self.content)
         else:
-            path.write_text(self.content, encoding=self.encoding)
+            path.write_bytes(self.content.encode(self.encoding))
         return str(path)
