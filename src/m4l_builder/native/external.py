@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..amxd import prepare_device_patcher
-from ..artifact_io import write_artifacts
 from ..assets import Asset
 from ..constants import DEVICE_TYPE_CODES
 from ..device import Instrument
@@ -172,16 +171,15 @@ class NativeInstrument(Instrument):
                                    json.dumps(patcher, indent="\t").encode() + b"\n\0",
                                    dependencies)
 
-    def build(self, output_path, *, validate=None, freeze=False) -> int:
-        if freeze:
-            return write_artifacts(output_path, self.to_bytes(validate=validate, freeze=True))
+    def _build_assets(self):
+        """Materialize compiled sidecars only for an unfrozen write."""
         assets = [a for a in self.assets() if a.asset_type != "iLaX"]
         for external in self.native_externals:
             bundle = external.compile()
             for path in sorted(bundle.rglob("*")):
                 if path.is_file():
                     assets.append(_BundleAsset(str(path.relative_to(bundle.parent)), path.read_bytes()))
-        return write_artifacts(output_path, self.to_bytes(validate=validate), assets=assets)
+        return assets
 
 
 def modal_external() -> NativeExternal:

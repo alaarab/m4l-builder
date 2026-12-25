@@ -25,6 +25,20 @@ double render(Engine &e,int samples) {
     return energy;
 }
 int main() {
+    // A full event queue must suppress both the new model and success status.
+    {
+        Analysis result;
+        result.model=glass();result.ok=true;result.message="Loaded";
+        int attempts=0;
+        const bool publish=result.deliver([&](const Model &) {++attempts;return false;});
+        assert(attempts==1 && !publish && !result.ok);
+        assert(result.message.find("queue full")!=std::string::npos);
+        assert(!result.deliver([&](const Model &) {++attempts;return true;}));
+        assert(attempts==1);
+        result.ok=true;result.message="Loaded";
+        assert(result.deliver([](const Model &m) {return m.count==6;}));
+        assert(result.message=="Loaded");
+    }
     // Fractional events retain identity without changing legacy MIDI behavior.
     {
         Engine e;e.prepare(48000);e.setModel(0,glass());e.setModel(1,glass());

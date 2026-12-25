@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import json
+import copy
 import struct
 import warnings
+from dataclasses import replace
+from pathlib import Path
 
-from .artifact_io import write_artifacts
+from .artifact_io import _install, _installation, _relative_name
 from .constants import DEVICE_TYPE_CODES
 from .container import build_amxd
 from .patcher import build_patcher
@@ -147,7 +149,7 @@ def device_to_patcher(device, *, profile=None) -> dict:
         profile=effective_profile,
     )
     patcher["patcher"]["dependency_cache"] = [
-        asset.dependency_entry() for asset in device.assets()
+        asset.dependency_entry() for asset in device.assets() if asset.category != "frozen"
     ]
     if device._param_banks:
         patcher["patcher"]["parameters"]["parameterbanks"] = _parameter_banks_payload(device)
@@ -156,6 +158,8 @@ def device_to_patcher(device, *, profile=None) -> dict:
 
 def device_to_bytes(device, *, validate=None) -> bytes:
     """Build an AMXD binary for a device-like authoring object."""
+    if any(a.category == "frozen" for a in device.assets()):
+        raise ValueError("A frozen native external requires freeze=True")
     patcher = prepare_device_patcher(device, validate=validate)
     return build_amxd(patcher, DEVICE_TYPE_CODES[device.device_type])
 
@@ -207,10 +211,66 @@ def prepare_device_patcher(device, *, validate=None) -> dict:
     return patcher
 
 
+def _rename_scripts(patcher: dict, names: dict[str, str]) -> None:
+    for dep in patcher.get("dependency_cache", []):
+        if dep.get("name") in names:
+            dep["name"] = names[dep["name"]]
+    for entry in patcher.get("boxes", []):
+        box = entry.get("box", entry)
+        if box.get("maxclass") in ("jsui", "v8ui") and box.get("filename") in names:
+            box["filename"] = names[box["filename"]]
+        if isinstance(box.get("patcher"), dict):
+            _rename_scripts(box["patcher"], names)
+
+
 def build_device(device, output_path: str, *, validate=None) -> int:
-    """Stage the complete device and sidecars, then install them together."""
-    data = device_to_bytes(device, validate=validate)
-    return write_artifacts(output_path, data, assets=device.assets())
+    """Keep generated script names unless another device uses different code."""
+    patcher = prepare_device_patcher(device, validate=validate)
+    return _publish_device(output_path, patcher, DEVICE_TYPE_CODES[device.device_type],
+                           list(device._build_assets()))
+
+
+def _used_by_another_device(target: Path, script: str) -> bool:
+    """Whether a loose device beside ``target`` lists ``script`` as a dependency."""
+    from .freeze import _patcher_dict_from_payload, _read_amxd
+
+    for sibling in target.parent.iterdir():
+        if sibling == target or sibling.suffix.lower() != ".amxd" or not sibling.is_file():
+            continue
+        try:
+            _, payload, frozen = _read_amxd(str(sibling))
+            cache = [] if frozen else (
+                _patcher_dict_from_payload(payload)["patcher"].get("dependency_cache") or [])
+            if any(isinstance(dep, dict) and dep.get("name") == script for dep in cache):
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, struct.error):
+            continue  # unrelated or damaged files can't claim a script
+    return False
+
+
+def _publish_device(output_path, patcher: dict, type_code: bytes, assets: list) -> int:
+    with _installation(output_path) as target:
+        renamed = {}
+        for i, asset in enumerate(assets):
+            if not asset.fallback_filename:
+                continue
+            path = target.parent / _relative_name(target.parent, asset.filename)
+            content = asset.content
+            data = content.encode(asset.encoding) if isinstance(content, str) else content
+            # Editing a device's own script keeps its name; only a script another
+            # device still loads forces a new one.
+            if (path.is_file() and path.read_bytes() != data
+                    and _used_by_another_device(target, asset.filename)):
+                fallback = target.parent / _relative_name(target.parent, asset.fallback_filename)
+                if fallback.exists() and fallback.read_bytes() != data:
+                    raise FileExistsError(f"Conflicting display script: {fallback}")
+                renamed[asset.filename] = asset.fallback_filename
+                assets[i] = replace(asset, filename=asset.fallback_filename)
+        if renamed:
+            patcher = copy.deepcopy(patcher)
+            _rename_scripts(patcher["patcher"], renamed)
+        data = build_amxd(patcher, type_code)
+        return _install(target, data, assets=assets)
 
 
 def device_from_amxd(path: str):
@@ -223,43 +283,13 @@ def device_from_amxd(path: str):
         MidiGenerator,
         MidiTransformation,
     )
+    from .freeze import footer_type_for
+    from .importer import _read_device
 
-    with open(path, "rb") as handle:
-        data = handle.read()
-
-    # The header is type_code(8:12) + meta_len at offset 16 (a uint32); the JSON
-    # body starts after it. Bail with an actionable error rather than a cryptic
-    # IndexError/struct.error on a truncated or non-AMXD file.
-    if len(data) < 20:
-        raise ValueError(
-            f"{path}: not a valid AMXD file (truncated: {len(data)} bytes, need >= 20)"
-        )
-
-    type_code = data[8:12]
-    type_map = {
-        b"aaaa": "audio_effect",
-        b"iiii": "instrument",
-        b"mmmm": "midi_effect",
-        b"natt": "note_transformation",
-        b"nagg": "note_generator",
-    }
-    device_type = type_map.get(type_code, "audio_effect")
-
-    meta_len = struct.unpack_from("<I", data, 16)[0]
-    json_offset = 20 + meta_len + 8
-    json_bytes = data[json_offset:].rstrip(b"\x00").rstrip(b"\n")
-    if not json_bytes:
-        raise ValueError(f"{path}: AMXD file contains no patcher JSON payload")
-    try:
-        patcher_dict = json.loads(json_bytes)
-    except json.JSONDecodeError as exc:
-        raise ValueError(
-            f"{path}: AMXD patcher JSON is malformed at byte {exc.pos}: {exc.msg}"
-        ) from exc
-
-    patcher = patcher_dict["patcher"]
-    width = patcher.get("devicewidth", patcher.get("openrect", [0, 0, 400, 170])[2])
-    height = patcher.get("openrect", [0, 0, 400, 170])[3]
+    source = _read_device(path, editing=True)
+    device_type = source.device_type
+    patcher = source.patcher
+    width, height = source.width, source.height
 
     subclass_map = {
         "audio_effect": AudioEffect,
@@ -282,6 +312,19 @@ def device_from_amxd(path: str):
         device._parameter_specs.clear()
         device._box_parameters.clear()
         device._reserved_ids.clear()
+
+    device.latency = patcher.get("latency", 0)
+    device.is_mpe = bool(patcher.get("is_mpe"))
+    types = source.asset_types
+    native_members = source.native_members
+    for filename, content in source.assets.items():
+        category = "js" if filename.endswith(".js") else "support"
+        device.register_asset(filename, content,
+                              asset_type=types.get(filename) or footer_type_for(filename),
+                              category="frozen" if filename in native_members else category)
+    if source.missing or source.unsafe:
+        warnings.warn("Unable to restore dependencies: "
+                      + ", ".join(source.missing + source.unsafe), stacklevel=2)
 
     for box in patcher.get("boxes", []):
         device.add_box(box)

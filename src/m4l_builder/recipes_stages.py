@@ -832,6 +832,8 @@ def sidechain_compressor_recipe(device, id_prefix, threshold_rect,
 
     Creates sidechain routing (plugin~ with external input), a compressor,
     and a jsui sidechain display. Two dials control threshold and ratio.
+    Connect audio_out_l and audio_out_r to the destination. The main pair
+    feeds the gain stages and sidechain_in_l and sidechain_in_r drive detection.
 
     Returns:
         dict with keys "threshold_dial", "ratio_dial", "sidechain", "compressor".
@@ -844,6 +846,9 @@ def sidechain_compressor_recipe(device, id_prefix, threshold_rect,
 
     comp_boxes, comp_lines = compressor(f"{p}_comp")
     device.add_dsp(comp_boxes, comp_lines)
+    for channel, suffix in enumerate(("l", "r")):
+        device.add_line(sc_id, channel, f"{p}_comp_out_{suffix}", 0)
+        device.add_line(sc_id, channel + 2, f"{p}_comp_abs_{suffix}", 0)
 
     device.add_jsui(
         f"{p}_display", [x, y + 120, 120, 60],
@@ -884,8 +889,12 @@ def sidechain_compressor_recipe(device, id_prefix, threshold_rect,
             "ratio": device.parameter(ratio_dial_id),
         },
         ports={
-            "sidechain_in": device.box(sc_id).outlet(0),
+            "sidechain_in": device.box(sc_id).outlet(2),
+            "sidechain_in_l": device.box(sc_id).outlet(2),
+            "sidechain_in_r": device.box(sc_id).outlet(3),
             "audio_out": device.box(f"{p}_comp_out_l").outlet(0),
+            "audio_out_l": device.box(f"{p}_comp_out_l").outlet(0),
+            "audio_out_r": device.box(f"{p}_comp_out_r").outlet(0),
         },
     )
 

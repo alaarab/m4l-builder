@@ -102,6 +102,31 @@ def test_build_accepts_a_module_level_device_and_defaults_to_the_user_library(
     assert (user_library / "Presets/MIDI Effects/Max MIDI Effect/Plain.amxd").is_file()
 
 
+def test_factory_builds_use_script_context_and_redirect_once(tmp_path, capsys):
+    _write(tmp_path / "factory_settings.py", 'NAME = "Factory"')
+    script = _write(tmp_path / "factory.py", """
+        from pathlib import Path
+        from m4l_builder import AudioEffect
+
+        def build_device():
+            from factory_settings import NAME
+            print("factory output")
+            effect = AudioEffect(NAME, 100, 100)
+            effect.add_line("obj-plugin", 0, "obj-plugout", 0)
+            effect.build(Path(__file__).with_name("unwanted.amxd"))
+            return effect
+    """)
+    assert main(["lint", str(script)]) == 0
+    assert main(["preview", str(script), "--out", str(tmp_path)]) == 0
+    out = tmp_path / "redirected.amxd"
+    assert main(["build", str(script), "--out", str(out)]) == 0
+    assert out.read_bytes()[:4] == b"ampf"
+    capsys.readouterr()
+    assert main(["render", str(script), "--seconds", "0.01", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["device"] == "Factory"
+    assert not (tmp_path / "unwanted.amxd").exists()
+
+
 def test_build_reports_a_script_that_builds_nothing(tmp_path, capsys):
     empty = _write(tmp_path / "empty.py", "x = 1\n")
     assert main(["build", str(empty)]) == 1
@@ -374,3 +399,113 @@ def test_watch_live_reports_a_refused_reload_and_carries_on(
     out = capsys.readouterr().out
     assert out.count("live: not reloaded: replace_device: Browser item not found") == 2
     assert out.rstrip().endswith("stopped")
+
+
+@pytest.mark.parametrize("freeze", [False, True])
+def test_read_only_native_capture_never_compiles_or_writes(tmp_path, monkeypatch, freeze):
+    from m4l_builder.native.external import NativeExternal
+
+    target = tmp_path / "original.amxd"
+    target.write_bytes(b"unchanged")
+    script = _write(tmp_path / "native.py", f"""
+        from m4l_builder.native.external import NativeInstrument, modal_external
+        instrument = NativeInstrument("Native", 200, 120)
+        instrument.add_external(modal_external())
+        instrument.build({str(target)!r}, freeze={freeze})
+    """)
+
+    def fail_compile(self):
+        pytest.fail("read-only capture tried to compile")
+
+    monkeypatch.setattr(NativeExternal, "compile", fail_compile)
+    records = cli.run_build_script(script, lambda *_: None)
+    assert [r.device.name for r in records] == ["Native"]
+    assert target.read_bytes() == b"unchanged"
+
+
+def test_redirected_native_build_only_writes_to_destination(tmp_path):
+    original = tmp_path / "original.amxd"
+    script = _write(tmp_path / "native.py", f"""
+        from m4l_builder.native.external import NativeInstrument
+        NativeInstrument("Native", 200, 120).build({str(original)!r})
+    """)
+    destination = tmp_path / "new.amxd"
+    assert main(["build", str(script), "--out", str(destination)]) == 0
+    assert destination.read_bytes()[8:12] == b"iiii"
+    assert not original.exists()
+
+
+def test_rejected_single_output_leaves_existing_release_and_scripts_untouched(tmp_path):
+    target = tmp_path / "Release.amxd"
+    target.write_bytes(b"original")
+    sidecar = tmp_path / "fixed.js"
+    sidecar.write_bytes(b"original script")
+    script = _write(tmp_path / "two.py", """
+        from m4l_builder import AudioEffect
+        first = AudioEffect("First", 100, 100)
+        first.register_asset("fixed.js", "replacement")
+        first.build("first.amxd")
+        AudioEffect("Second", 100, 100).build("second.amxd")
+    """)
+    assert main(["build", str(script), "--out", str(target)]) == 1
+    assert target.read_bytes() == b"original"
+    assert sidecar.read_bytes() == b"original script"
+
+
+@pytest.mark.parametrize("freeze", [False, True])
+def test_single_output_preserves_state_at_build_call(tmp_path, freeze):
+    from m4l_builder.importer import read_device
+
+    target = tmp_path / "Release.amxd"
+    script = _write(tmp_path / "one.py", f"""
+        from m4l_builder import AudioEffect
+        device = AudioEffect("First", 100, 100)
+        device.register_asset("fixed.js", "original")
+        assert device.build("first.amxd", freeze={freeze}) > 0
+        device.register_asset("fixed.js", "later")
+        device.add_panel("later", [0, 0, 100, 100], bgcolor=[0, 0, 0, 1])
+    """)
+    assert main(["build", str(script), "--out", str(target)]) == 0
+    saved = read_device(target)
+    assert saved.frozen == freeze
+    assert saved.assets == {"fixed.js": b"original"}
+    assert len(saved.patcher["boxes"]) == 2
+
+
+def test_watch_busy_startup_still_builds_and_closes_client(tmp_path, monkeypatch, capsys):
+    from m4l_builder.live_reload import TIMED_OUT
+
+    closed = []
+
+    def busy(self, command, params=None):
+        raise cli.LiveCommandError(f"{command}: {TIMED_OUT}")
+
+    monkeypatch.setattr(cli.LiveClient, "call", busy)
+    monkeypatch.setattr(cli.LiveClient, "close", lambda self: closed.append(self))
+    assert _watch_two_saves(tmp_path, monkeypatch, ["--live"]) == 0
+    output = capsys.readouterr().out
+    assert TIMED_OUT in output
+    assert output.count("built Live One ->") == 2
+    assert len(closed) == 1
+
+
+def test_watch_interrupt_during_probe_closes_client(tmp_path, monkeypatch):
+    closed = []
+
+    def interrupt(self, command, params=None):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.LiveClient, "call", interrupt)
+    monkeypatch.setattr(cli.LiveClient, "close", lambda self: closed.append(self))
+    assert cli.watch(tmp_path / "build.py", live=True) == 0
+    assert len(closed) == 1
+
+
+def test_out_folder_refuses_two_builds_with_one_file_name(tmp_path, capsys):
+    script = _write(tmp_path / "pair.py", """
+        from m4l_builder import AudioEffect
+        AudioEffect("First", 100, 100).build("a/Same.amxd")
+        AudioEffect("Second", 100, 100).build("b/Same.amxd")
+    """)
+    assert main(["build", str(script), "--out", str(tmp_path / "dist")]) == 1
+    assert "more than one Same.amxd" in capsys.readouterr().err

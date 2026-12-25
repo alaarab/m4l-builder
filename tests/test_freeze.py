@@ -301,3 +301,33 @@ class TestExtractFrozenAmxd:
     def test_public_api_export(self):
         import m4l_builder
         assert hasattr(m4l_builder, "extract_frozen_amxd")
+
+
+def test_invalid_frozen_directory_lengths_are_rejected():
+    import pytest
+
+    valid = assemble_frozen_amxd(AUDIO_EFFECT, "Test.amxd", b"{}", [])
+    for tag, length in [(b"dlst", 7), (b"dlst", len(valid)), (b"dire", 7),
+                        (b"dire", len(valid)), (b"fnam", len(valid)), (b"of32", 8)]:
+        broken = bytearray(valid)
+        struct.pack_into(">I", broken, broken.index(tag) + 4, length)
+        with pytest.raises(ValueError, match="frozen"):
+            extract_frozen_amxd(bytes(broken))
+
+
+def test_zero_length_frozen_directory_entry_cannot_hang():
+    import subprocess
+    import sys
+
+    broken = bytearray(assemble_frozen_amxd(AUDIO_EFFECT, "Test.amxd", b"{}", []))
+    struct.pack_into(">I", broken, broken.index(b"dire") + 4, 0)
+    probe = """
+import sys
+from m4l_builder.freeze import extract_frozen_amxd
+try:
+    extract_frozen_amxd(sys.stdin.buffer.read())
+except ValueError:
+    sys.exit(0)
+sys.exit(1)
+"""
+    subprocess.run([sys.executable, "-c", probe], input=bytes(broken), timeout=5, check=True)

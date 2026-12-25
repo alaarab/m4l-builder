@@ -196,3 +196,24 @@ def test_hoist_history_keeps_state_inside_functions():
     assert out.split("\n")[0] == "osc(f){"                   # function still first
     assert "\tHistory h(0.);" in out                         # inner History untouched
     assert _state_all_before_first_stmt(out)                 # top-level decl hoisted
+
+
+@pytest.mark.parametrize("separator", ["\n", " ", "\n// ignored { ;\n"])
+def test_hoisting_leaves_neighboring_executable_statements_in_order(separator):
+    code = f"x = in1;{separator}Param gain(0.5); out1 = x * gain;"
+    external = _codebox_code(build_gendsp(code, 1, 1))
+    embedded = embed_gendsp(code, 1, 1)["box"]["patcher"]["boxes"][0]["box"]["code"]
+    assert embedded == external
+    assert external.index("Param gain") < external.index("x = in1") < external.index("out1 =")
+    assert external.count("Param gain") == 1
+
+
+def test_hoisting_respects_strings_comments_and_multiline_declarations():
+    from m4l_builder.gen_patcher import hoist_declarations
+
+    code = ('x = in1; /* Param fake(0); { */\n'
+            'Buffer table("x;{"); Param gain(\n0.5\n); out1 = x * gain;')
+    out = hoist_declarations(code)
+    assert out.startswith('Buffer table("x;{");\nParam gain(\n0.5\n);\nx = in1;')
+    assert "/* Param fake(0); { */" in out
+    assert hoist_declarations(out) == out
