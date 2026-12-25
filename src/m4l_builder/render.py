@@ -826,7 +826,10 @@ class _Renderer:
             if src in ins and dst in codeboxes:
                 gen.inputs[ins[src]].append(f"in{int(di) + 1}")
             elif src in codeboxes and dst in outs:
-                gen.outputs[outs[dst]].append(("out", int(so) + 1))
+                output = int(so) + 1
+                if output not in kernel.assigned_outputs:
+                    raise self._unsupported(box_id, f"codebox out{output} is wired but never assigned")
+                gen.outputs[outs[dst]].append(("out", output))
             elif src in ins and dst in outs:
                 gen.outputs[outs[dst]].append(("in", ins[src]))
             else:
@@ -871,7 +874,7 @@ class _Renderer:
                 total = self._constant(0.0)
                 for kind, k in sources:
                     if kind == "out":
-                        part = result.get(f"out{k}") or self._constant(0.0)
+                        part = result[f"out{k}"]
                     else:
                         part = inlet_signals.get(k)
                         if part is None:

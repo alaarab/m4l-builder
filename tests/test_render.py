@@ -264,3 +264,13 @@ def test_gen_codebox_processes_audio_after_serialization(tmp_path):
     device.build(path)
     result = render(path, [[0.5, -0.25]])
     assert result.output == [[0.25, -0.125], [0.25, -0.125]]
+
+
+@pytest.mark.parametrize(("code", "missing"), [
+    ("out1 = in1; // out2 = in2;", "out2"),
+    ("out2 = in2;", "out1"),
+])
+def test_render_rejects_connected_but_unassigned_outputs(code, missing):
+    device = _gen_device(code, bind=False, lint=False)
+    with pytest.raises(RenderError, match=rf"box 'core'.*{missing}.*never assigned"):
+        render(device, "noise", seconds=0.01)
