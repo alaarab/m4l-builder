@@ -13,6 +13,15 @@ struct Analysis {
     bool ok=false;
     std::string message;
     double clipped=0, duration=0;
+
+    // Only publish a model the audio thread will actually receive.
+    template<class Submit> bool deliver(Submit submit) {
+        if(ok && !submit(model)) {
+            ok=false;
+            message="Event queue full. Previous body retained.";
+        }
+        return ok;
+    }
 };
 inline void fft(std::vector<std::complex<double>> &a) {
     const size_t n=a.size();

@@ -20,8 +20,8 @@ lane is tinted with the accent wash. The engine only displays the link
 state -- the WRAPPER (``Device.add_step_bars``) owns the semantic by wiring
 a native LINK param to this message.
 
-Inlet (1) -- messages only (never re-emit; the state-restoring ones are
-ignored mid-drag so a restore cascade can never fight a live gesture):
+Inlet (1) -- messages only (never re-emit; a stroke ignores value restores
+and defers the latest requested step count until release):
     set_steps n           -- active step count (2..max_steps): re-quantizes
                              the display and PRESERVES every slot value
                              (bars beyond the count keep their values and
@@ -134,6 +134,7 @@ var RESET_VALUE = $reset_value;
 // fixed slot array: ALL MAX_STEPS values persist; num_steps is only how many
 // are shown/emitted, so shrinking then growing the count round-trips values.
 var num_steps = $init_steps;
+var pending_steps = 0;
 var values = [$init_values];
 
 var link_on  = $init_link;     // #8 value-link chip DISPLAY state
@@ -186,7 +187,10 @@ function emit_step(i) {
 
 function emit_values() {
     var args = [0, "values"], i;
-    for (i = 0; i < num_steps; i++) args.push(values[i]);
+    // The wrapper saves the list length as the count. Keep painting on the
+    // original grid without overwriting an automated count on the next move.
+    var count = pending_steps || num_steps;
+    for (i = 0; i < count; i++) args.push(values[i]);
     outlet.apply(this, args);
 }
 
@@ -353,6 +357,11 @@ function ondrag(x, y, but, cmd, shift, capslock, option, ctrl) {
         dragging = 0;
         last_bar = -1;
         drag_step = -1;
+        if (pending_steps) {
+            set_steps(pending_steps);
+            pending_steps = 0;
+            return;
+        }
         mgraphics.redraw();
         return;
     }
@@ -362,10 +371,10 @@ function ondrag(x, y, but, cmd, shift, capslock, option, ctrl) {
 
 // ---- messages (set + redraw, NEVER re-emit; restores ignored mid-drag) -----
 function set_steps(n) {
-    if (dragging) return;
     n = Math.round(n);
     if (n < 2) n = 2;
     if (n > MAX_STEPS) n = MAX_STEPS;
+    if (dragging) { pending_steps = n; return; }
     num_steps = n;                 // slot values all preserved
     if (playhead >= num_steps) playhead = -1;
     mgraphics.redraw();
@@ -381,7 +390,6 @@ function set_values() {
 
 // wrapper-internal restore: count-first fixed-slot layout from the param pak
 function set_all() {
-    if (dragging) return;
     var a = arrayfromargs(arguments), i;
     if (a.length < 1) return;
     var n = Math.round(a[0]);
@@ -389,6 +397,7 @@ function set_all() {
     if (n > MAX_STEPS) n = MAX_STEPS;
     if (n > a.length - 1) n = a.length - 1;
     if (n < 2) return;
+    if (dragging) { pending_steps = n; return; }
     for (i = 0; i < MAX_STEPS && i < a.length - 1; i++) {
         values[i] = clamp01(a[i + 1]);
     }

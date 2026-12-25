@@ -194,3 +194,128 @@ class TestMixColor:
     def test_rgb_without_alpha_raises_valueerror(self):
         with pytest.raises(ValueError, match="RGBA"):
             _mix_color([1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0.5)
+
+
+def _run_bridge(scenario):
+    """Execute the generated server and runtime without Max or a listening socket."""
+    harness = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const {server, runtime, scenario} = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+let connect;
+const handlers = {}, requests = [], timers = new Set();
+const net = {createServer(attach) {
+    connect = attach;
+    return {on() {}, listen() {}, close() {}};
+}};
+const max = {
+    addHandler(name, fn) { handlers[name] = fn; },
+    outlet(name, text) { requests.push(JSON.parse(text)); },
+    post() {}
+};
+vm.runInNewContext(server, {
+    require(name) { return {net, "max-api": max}[name]; },
+    setTimeout(fn) { timers.add(fn); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+});
+function client() {
+    const events = {}, replies = [];
+    connect({
+        setEncoding() {},
+        on(name, fn) { events[name] = fn; },
+        write(text) { replies.push(JSON.parse(text)); }
+    });
+    return {
+        replies, close() { events.close(); },
+        send(id, type = "list_boxes") { return events.data(JSON.stringify({id, type}) + "\n"); }
+    };
+}
+function reply(payload) { handlers.bridge_response_json(JSON.stringify(payload)); }
+const responses = [];
+const context = {patcher: {}, outlet(_, name, text) { responses.push(JSON.parse(text)); }};
+vm.runInNewContext(runtime, context);
+eval("(async () => {" + scenario + "})()").catch(err => { console.error(err); process.exitCode = 1; });
+"""
+    payload = {"server": bridge_server_js(), "runtime": bridge_runtime_js(), "scenario": scenario}
+    subprocess.run(["node", "-e", harness], input=json.dumps(payload), text=True, check=True,
+                   timeout=10)
+
+
+def test_bridge_routes_overlapping_client_ids_and_preserves_zero():
+    _run_bridge("""
+        const a = client(), b = client();
+        await Promise.all([a.send(1), b.send(1), a.send(0)]);
+        const [first, second, zero] = requests;
+        assert.notEqual(first.id, second.id);
+        reply({id: second.id, result: "second"});
+        reply({id: zero.id, result: "zero"});
+        reply({id: first.id, result: "first"});
+        assert.deepEqual(a.replies, [{id: 0, result: "zero"}, {id: 1, result: "first"}]);
+        assert.deepEqual(b.replies, [{id: 1, result: "second"}]);
+        assert.equal(timers.size, 0);
+        context.bridge_request_json(JSON.stringify({id: 0, command: "unknown"}));
+        assert.equal(responses[0].id, 0);
+    """)
+
+
+def test_bridge_ignores_late_replies_after_disconnect_and_timeout():
+    _run_bridge("""
+        const a = client(), b = client();
+        await a.send(1);
+        a.close();
+        assert.equal(timers.size, 0);
+        await b.send(1);
+        reply({id: requests[0].id, result: "closed"});
+        assert.deepEqual(b.replies, []);
+        const [timeout] = timers;
+        timers.delete(timeout);
+        timeout();
+        assert.equal(b.replies[0].error.code, "max/bridge-timeout");
+        assert.equal(b.replies[0].id, 1);
+        await b.send(1);
+        reply({id: requests[1].id, result: "late"});
+        reply({id: requests[2].id, result: "current"});
+        assert.equal(b.replies.length, 2);
+        assert.deepEqual(b.replies[1], {id: 1, result: "current"});
+        assert.deepEqual(a.replies, []);
+        assert.equal(timers.size, 0);
+    """)
+
+
+def test_bridge_failed_forward_cancels_timeout_and_reports_one_error():
+    _run_bridge("""
+        const a = client();
+        max.outlet = async () => { throw Error("runtime unavailable"); };
+        await a.send("request");
+        assert.equal(a.replies.length, 1);
+        assert.equal(a.replies[0].id, "request");
+        assert.equal(a.replies[0].error.code, "max/bridge-forward-failed");
+        assert.equal(timers.size, 0);
+    """)
+
+
+def test_bridge_returns_runtime_errors_for_failed_edits_and_saves():
+    _run_bridge("""
+        context.LiveAPI = function() {
+            this.id = 42;
+            this.type = "MaxDevice";
+            this.get = () => null;
+        };
+        const a = client();
+        async function run(type, params, code) {
+            await a.send(0, type);
+            const request = requests.pop();
+            context.bridge_request_json(JSON.stringify({...request, params}));
+            reply(responses.pop());
+            const response = a.replies.pop();
+            assert.equal(response.id, 0);
+            assert.equal(response.status, "error");
+            assert.equal(response.error.code, code);
+        }
+        await run("set_box_attrs", {box_id: "absent"}, "max/box-not-found");
+        await run("save_device", {}, "max/save-requires-path");
+        context.patcher.filepath = "Device.amxd";
+        context.patcher.message = () => { throw Error("write failed"); };
+        await run("save_device", {}, "max/bridge-runtime-failure");
+        assert.equal(timers.size, 0);
+    """)

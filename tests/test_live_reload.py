@@ -348,7 +348,8 @@ def test_cache_skips_the_scan_while_the_set_is_unchanged(library):
     scans = _scans(live)
     assert scans >= 2
     result = reload_device(live, amxd, library=root, sleep=_no_sleep, cache=cache)
-    assert _scans(live) == scans  # no get_track_info this time
+    # Only the track holding the copy is read again, to confirm its class.
+    assert [p["track_index"] for c, p in live.calls if c == "get_track_info"][scans:] == [1]
     assert result.slots == [(1, 0)]
 
 
@@ -467,3 +468,160 @@ def test_client_reports_a_slow_reply_as_a_timeout_not_unreachable():
     with pytest.raises(LiveUnavailable, match="didn't answer get_session_info within 0.3s"):
         client.call("get_session_info")
     server.close()
+
+
+@pytest.mark.parametrize("replacement", [
+    _device("Utility", _params()),
+    _device("My Gain", _params(), cls="PluginDevice"),
+    _device("My Gain", _params(), cls="MxDeviceInstrument"),
+])
+@pytest.mark.parametrize("keep", [True, False])
+def test_reload_refuses_slot_changed_during_scan(library, replacement, keep):
+    root, amxd = library
+
+    class Reorder(FakeLive):
+        def call(self, command, params=None):
+            if command == "get_track_info" and params["track_index"] == 1:
+                self.tracks[0][0] = replacement
+            return super().call(command, params)
+
+    live = Reorder([[_device("My Gain", _params())], []], _device("My Gain", _params()))
+    with pytest.raises(LiveCommandError, match="slot changed"):
+        reload_device(live, amxd, library=root, keep_parameters=keep, sleep=_no_sleep)
+    assert live.tracks[0][0] is replacement
+    assert not any(cmd == "replace_device" for cmd, _ in live.calls)
+
+
+@pytest.mark.parametrize("change", ["unrelated", "wrong class", "extra", "renamed", "missing"])
+def test_fallback_only_deletes_after_one_verified_insertion(library, change):
+    root, amxd = library
+
+    class ChangedChain(FakeLive):
+        def call(self, command, params=None):
+            result = super().call(command, params)
+            if command == "load_browser_item":
+                track = self.tracks[0]
+                if change == "unrelated":
+                    track[1]["name"] = "Delay"
+                    raise LiveCommandError(TIMED_OUT)
+                if change == "wrong class":
+                    track[1]["class_name"] = "PluginDevice"
+                if change == "extra":
+                    track.append(_device("Other", _params()))
+                if change == "renamed":
+                    track[-1]["name"] = "Other"
+                if change == "missing":
+                    track.pop(1)
+            return result
+
+    old = _device("My Gain", _params())
+    live = ChangedChain([[old, _device("EQ", _params())]], _device("My Gain", _params()),
+                        has_replace=False)
+    with pytest.raises(LiveCommandError, match="nothing deleted"):
+        reload_device(live, amxd, library=root, sleep=_no_sleep)
+    assert live.tracks[0][0] is old
+    assert not any(cmd == "delete_device" for cmd, _ in live.calls)
+
+
+def test_fallback_refuses_adjacent_copies_before_loading(library):
+    root, amxd = library
+    first = _device("My Gain", _params(Gain=(-6, -70, 6)))
+    second = _device("My Gain", _params(Gain=(-12, -70, 6)))
+    live = FakeLive([[first, second]], _device("My Gain", _params(Gain=(0, -70, 6))),
+                    has_replace=False)
+    with pytest.raises(LiveCommandError, match="adjacent copies"):
+        reload_device(live, amxd, library=root, sleep=_no_sleep)
+    assert live.tracks[0] == [first, second]
+    assert not any(cmd == "load_browser_item" for cmd, _ in live.calls)
+
+
+def test_fallback_refuses_ambiguous_append_beside_another_copy(library):
+    root, amxd = library
+    live = FakeLive([[_device("My Gain", _params()), _device("EQ", _params()),
+                      _device("My Gain", _params())]], _device("My Gain", _params()),
+                    has_replace=False, loads_at_end=True)
+    with pytest.raises(LiveCommandError, match="nothing deleted"):
+        reload_device(live, amxd, library=root, sleep=_no_sleep)
+    assert not any(cmd == "delete_device" for cmd, _ in live.calls)
+
+
+class InterruptedRestore(FakeLive):
+    def __init__(self, fail_on):
+        super().__init__([[_device("My Gain", _params(Gain=(-9, -70, 6), Tone=(1, 0, 1)))]],
+                         _device("My Gain", _params(Gain=(0, -70, 6), Tone=(0, 0, 1))))
+        self.fail_on = fail_on
+        self.replaced = False
+
+    def call(self, command, params=None):
+        if command == "replace_device":
+            self.replaced = True
+            if self.fail_on == "replace_device":
+                super().call(command, params)
+                self.fail_on = "disabled"
+                raise LiveUnavailable("lost reply")
+        elif self.replaced and (command == self.fail_on
+                                or (params or {}).get("parameter_name") == self.fail_on):
+            self.fail_on = "disabled"
+            raise LiveUnavailable("lost connection")
+        return super().call(command, params)
+
+
+@pytest.mark.parametrize("fail_on", ["replace_device", "get_device_parameters", "Gain", "Tone"])
+def test_reload_resumes_pending_values_before_next_snapshot(library, fail_on):
+    root, amxd = library
+    live = InterruptedRestore(fail_on)
+    cache = SlotCache()
+    with pytest.raises(LiveUnavailable):
+        reload_device(live, amxd, library=root, cache=cache, sleep=_no_sleep)
+    if fail_on == "Tone":
+        live.tracks[0][0]["params"][1]["value"] = -4  # already restored, edited again
+    reload_device(live, amxd, library=root, cache=cache, sleep=_no_sleep)
+    assert [p["value"] for p in live.tracks[0][0]["params"]] == [
+        1, -4 if fail_on == "Tone" else -9, 1]
+    assert not cache.pending
+
+
+def test_pending_values_are_never_written_to_a_changed_slot(library):
+    root, amxd = library
+    live = InterruptedRestore("Gain")
+    cache = SlotCache()
+    with pytest.raises(LiveUnavailable):
+        reload_device(live, amxd, library=root, cache=cache, sleep=_no_sleep)
+    live.tracks[0][0]["class_name"] = "PluginDevice"
+    with pytest.raises(LiveCommandError, match="slot changed"):
+        reload_device(live, amxd, library=root, cache=cache, sleep=_no_sleep)
+    assert not any(cmd == "set_device_parameter" for cmd, _ in live.calls)
+    # Reported once; a restored slot reloads again on the next save.
+    live.tracks[0][0]["class_name"] = "MxDeviceAudioEffect"
+    assert reload_device(live, amxd, library=root, cache=cache,
+                         sleep=_no_sleep).method == "replace_device"
+
+
+def test_cache_never_swaps_a_plugin_that_took_the_same_name(library):
+    root, amxd = library
+    live = FakeLive([[_device("My Gain", _params(Gain=(-9, -70, 6)))]],
+                    _device("My Gain", _params(Gain=(0, -70, 6))))
+    cache = SlotCache()
+    reload_device(live, amxd, library=root, cache=cache, sleep=_no_sleep)
+    live.tracks[0][0]["class_name"] = "PluginDevice"
+    live.calls.clear()
+    live.selected = (0, None)
+    reload_device(live, amxd, library=root, cache=cache, sleep=_no_sleep)
+    assert live.tracks[0][0]["class_name"] == "PluginDevice"
+    assert not any(cmd == "replace_device" for cmd, _ in live.calls)
+
+
+def test_incomplete_scan_never_inserts_a_duplicate_device(library):
+    root, amxd = library
+
+    class Incomplete(FakeLive):
+        def call(self, command, params=None):
+            if command == "get_track_info" and params["track_index"] == 1:
+                raise LiveCommandError(f"get_track_info: {TIMED_OUT}")
+            return super().call(command, params)
+
+    live = Incomplete([[], [_device("My Gain", _params())]], _device("My Gain", _params()))
+    with pytest.raises(LiveCommandError):
+        reload_device(live, amxd, library=root, sleep=_no_sleep)
+    assert live.names(0) == []
+    assert not any(cmd == "load_browser_item" for cmd, _ in live.calls)

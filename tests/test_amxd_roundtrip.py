@@ -69,3 +69,34 @@ class TestParameterBankRoundTrip:
         back = device_from_amxd(str(path))
 
         assert "Gain" in back._param_banks
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_edit_preserves_parameters_and_dependency_bytes_when_relocated(tmp_path, frozen):
+    from m4l_builder.importer import read_device
+
+    device = AudioEffect("RoundTrip", 300, 150)
+    device.latency = 512
+    device.is_mpe = True
+    files = {"kernel.gendsp": b'{"patcher":{}}\r\n', "data.bin": b"\x00\xff\x80"}
+    device.register_asset("kernel.gendsp", files["kernel.gendsp"], asset_type="JSON")
+    device.register_asset("data.bin", files["data.bin"], asset_type="DATA")
+    src = tmp_path / "src" / "old.amxd"
+    device.build(src, freeze=frozen)
+    edited = AudioEffect.from_amxd(src)
+    dest = tmp_path / "other" / "new.amxd"
+    edited.build(dest, freeze=True)
+
+    copy = read_device(dest)
+    assert copy.patcher["latency"] == 512
+    assert copy.patcher["is_mpe"] == 1
+    assert copy.patcher["dependency_cache"] == device.to_patcher()["patcher"]["dependency_cache"]
+    assert copy.assets == files
+
+
+def test_edit_retains_unknown_type_fallback(tmp_path):
+    path = tmp_path / "unknown.amxd"
+    data = bytearray(AudioEffect("Test", 200, 120).to_bytes())
+    data[8:12] = b"xxxx"
+    path.write_bytes(data)
+    assert isinstance(device_from_amxd(str(path)), AudioEffect)

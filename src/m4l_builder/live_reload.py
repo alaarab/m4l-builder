@@ -176,31 +176,47 @@ def find_device_instances(client: LiveClient, name: str,
     ``unreadable``: older LiveMCP versions fail ``get_track_info`` on group
     tracks because they read the arm state, which group tracks don't have.
     """
+    return list(_scan_devices(client, name, unreadable, best_effort=True))
+
+
+def _scan_devices(client: LiveClient, name: str,
+                  unreadable: list[int] | None, *, best_effort: bool = False,
+                  ) -> dict[tuple[int, int], str]:
     track_count = int(client.call("get_session_info").get("track_count", 0))
-    found = []
+    found = {}
     for track_index in range(track_count):
         try:
             info = client.call("get_track_info", {"track_index": track_index})
-        except LiveCommandError:
+        except LiveCommandError as exc:
+            # Only older versions' group track failure is safe to skip. After any
+            # other one, a copy could be missed and loaded a second time.
+            if not best_effort and "have no 'Arm' state" not in str(exc):
+                raise
             if unreadable is not None:
                 unreadable.append(track_index)
             continue
         for device in info.get("devices", []):
             if device.get("name") == name and device.get("class_name") in _MAX_DEVICE_CLASSES:
-                found.append((track_index, int(device["index"])))
+                found[track_index, int(device["index"])] = device["class_name"]
     return found
 
 
 def _device_params(client: LiveClient, track_index: int,
-                   device_index: int) -> tuple[str | None, list[dict]]:
-    """The device's name and parameters in one call."""
+                   device_index: int, expected_class: str | None = None) -> tuple[str | None, list[dict]]:
+    """The device's name and parameters, checking the class when provided."""
     result = client.call("get_device_parameters",
                          {"track_index": track_index, "device_index": device_index})
+    device_class = result.get("class_name") or result.get("device_class_name")
+    if expected_class and device_class and device_class != expected_class:
+        raise LiveCommandError("device class changed during reload")
     return result.get("device_name"), list(result.get("parameters", []))
 
 
-def _parameters(client: LiveClient, track_index: int, device_index: int) -> list[dict]:
-    return _device_params(client, track_index, device_index)[1]
+@dataclass
+class _PendingRestore:
+    slot: tuple[int, int]
+    device_class: str
+    remaining: list[dict]
 
 
 @dataclass
@@ -217,6 +233,8 @@ class SlotCache:
     layout: list[int] | None = None
     slots: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     warnings: dict[str, list[str]] = field(default_factory=dict)
+    classes: dict[str, dict[tuple[int, int], str]] = field(default_factory=dict)
+    pending: dict[str, _PendingRestore] = field(default_factory=dict)
 
 
 def _layout(client: LiveClient) -> list[int] | None:
@@ -230,7 +248,7 @@ def _layout(client: LiveClient) -> list[int] | None:
 
 
 def _swap(client: LiveClient, track_index: int, device_index: int, uri: str,
-          use_replace: bool) -> bool:
+          use_replace: bool, name: str, expected_class: str | None) -> bool:
     """Put the item at ``uri`` in this slot. Returns whether ``replace_device``
     was used (False once the installed LiveMCP turns out not to have it)."""
     slot = {"track_index": track_index, "device_index": device_index}
@@ -244,14 +262,16 @@ def _swap(client: LiveClient, track_index: int, device_index: int, uri: str,
     # Older LiveMCP: load the new copy, delete the old one, then move the new
     # one into the old slot. Live puts a loaded device after the selected one
     # or at the end of the chain, so find where it actually landed.
-    before = [d.get("name") for d in _chain(client, track_index)]
+    before = _check_slot(client, track_index, device_index, name, expected_class)
+    # Older versions expose no stable instance IDs. An insertion beside
+    # another identical copy would make their individual settings ambiguous.
+    if any(d.get("name") == name and d.get("class_name") == before[device_index]["class_name"]
+           for d in before[device_index + 1:device_index + 2]):
+        raise LiveCommandError(f"adjacent copies of {name} need LiveMCP with replace_device")
     client.call("select_device", slot)
     _load(client, track_index, uri, len(before))
-    after = [d.get("name") for d in _chain(client, track_index)]
-    landed = _inserted_at(before, after)
-    if landed <= device_index:
-        raise LiveCommandError(
-            f"the new copy loaded at {landed + 1}, ahead of the old one; left both in place")
+    after = _chain(client, track_index)
+    landed = _inserted_at(before, after, device_index)
     client.call("delete_device", slot)
     if landed - 1 != device_index:
         client.call("move_device", {"track_index": track_index, "device_index": landed - 1,
@@ -259,16 +279,31 @@ def _swap(client: LiveClient, track_index: int, device_index: int, uri: str,
     return False
 
 
-def _inserted_at(before: list, after: list) -> int:
-    """Index of the one item ``after`` has that ``before`` doesn't."""
-    for i, name in enumerate(before):
-        if after[i] != name:
-            return i
-    return len(before)
+def _inserted_at(before: list[dict], after: list[dict], original: int) -> int:
+    """Require the original chain plus one matching copy after the target."""
+    old = [(d.get("name"), d.get("class_name")) for d in before]
+    new = [(d.get("name"), d.get("class_name")) for d in after]
+    if len(new) == len(old) + 1:
+        matches = [i for i in range(original + 1, len(new))
+                   if new[i] == old[original] and new[:i] + new[i + 1:] == old]
+        if len(matches) == 1:
+            return matches[0]
+    raise LiveCommandError("couldn't confirm the new copy in the chain; nothing deleted")
 
 
 def _chain(client: LiveClient, track_index: int) -> list[dict]:
     return list(client.call("get_track_info", {"track_index": track_index}).get("devices", []))
+
+
+def _check_slot(client: LiveClient, track_index: int, device_index: int,
+                name: str, expected_class: str | None) -> list[dict]:
+    chain = _chain(client, track_index)
+    device = chain[device_index] if 0 <= device_index < len(chain) else {}
+    if (device.get("index") != device_index or device.get("name") != name
+            or device.get("class_name") not in _MAX_DEVICE_CLASSES
+            or (expected_class and device.get("class_name") != expected_class)):
+        raise LiveCommandError(f"slot changed before replacing {name}")
+    return chain
 
 
 def _load(client: LiveClient, track_index: int, uri: str, count_before: int,
@@ -295,7 +330,7 @@ def _load(client: LiveClient, track_index: int, uri: str, count_before: int,
 
 
 def _wait_for_parameters(client: LiveClient, track_index: int, device_index: int,
-                         want: set[str], timeout: float,
+                         name: str, want: set[str], timeout: float,
                          clock: Callable[[], float], sleep: Callable[[float], None]) -> list[dict]:
     """A Max device's parameters appear once its patcher loads, a moment
     after Live adds the device. Poll until every name we want shows up, or
@@ -304,7 +339,9 @@ def _wait_for_parameters(client: LiveClient, track_index: int, device_index: int
     deadline = clock() + timeout
     previous: set[str] | None = None
     while True:
-        params = _parameters(client, track_index, device_index)
+        current_name, params = _device_params(client, track_index, device_index)
+        if current_name != name:
+            raise LiveCommandError(f"slot changed while restoring {name}")
         names = {str(p.get("name")) for p in params}
         if want <= names or clock() >= deadline:
             return params
@@ -320,18 +357,18 @@ def _restore(client: LiveClient, track_index: int, device_index: int,
     A renamed or removed parameter is left at its new default."""
     current = {p["name"]: p for p in after}
     restored = 0
-    for old in before:
+    for old in before.copy():
         new = current.get(old.get("name"))
-        if new is None:
-            continue
-        value = min(max(float(old["value"]), float(new["min"])), float(new["max"]))
-        if value == float(new["value"]):
-            continue
-        client.call("set_device_parameter", {
-            "track_index": track_index, "device_index": device_index,
-            "parameter_name": new["name"], "value": value,
-        })
-        restored += 1
+        if new is not None:
+            value = min(max(float(old["value"]), float(new["min"])), float(new["max"]))
+            if value != float(new["value"]):
+                client.call("set_device_parameter", {
+                    "track_index": track_index, "device_index": device_index,
+                    "parameter_name": new["name"], "value": value,
+                })
+                restored += 1
+        # Only retire a write once Live has acknowledged it.
+        before.pop(0)
     return restored
 
 
@@ -352,17 +389,40 @@ def reload_device(client: LiveClient, amxd_path: str | Path, *,
     name = path.stem
     uri = user_library_uri(path, library)
 
+    # Finish the interrupted swap before taking another snapshot. Otherwise
+    # the next save would treat the new patcher's defaults as user settings.
+    if cache is not None and uri in cache.pending and keep_parameters:
+        pending = cache.pending[uri]
+        try:
+            _check_slot(client, *pending.slot, name, pending.device_class)
+            wanted = {p["name"] for p in pending.remaining}
+            current = _wait_for_parameters(client, *pending.slot, name, wanted,
+                                           settle_timeout, clock, sleep)
+            _restore(client, *pending.slot, pending.remaining, current)
+        except LiveCommandError as exc:
+            # A removed device or a refused value won't recover. Report it once
+            # so the next save can reload again.
+            if TIMED_OUT not in str(exc):
+                del cache.pending[uri]
+            raise
+        del cache.pending[uri]
+
     layout = _layout(client) if cache is not None else None
+    classes: dict[tuple[int, int], str] = {}
     slots: list[tuple[int, int]] | None = None
     befores: dict[tuple[int, int], list[dict]] = {}
     warnings: list[str] = []
     if cache is not None and layout is not None and layout == cache.layout \
-            and cache.slots.get(name):
+            and cache.slots.get(name) and name in cache.classes:
         slots = list(cache.slots[name])
+        classes = cache.classes.get(name, {})
         warnings = list(cache.warnings.get(name, []))
         for slot in slots:  # each remembered slot must still hold the device
             try:
-                device_name, params = _device_params(client, *slot)
+                device_name, params = _device_params(client, *slot, classes.get(slot))
+                # The parameter reply may omit the class, so a plug-in with the
+                # same name would pass on its name alone.
+                _check_slot(client, *slot, name, classes.get(slot))
             except LiveCommandError:
                 device_name, params = None, []
             if device_name != name:
@@ -371,7 +431,8 @@ def reload_device(client: LiveClient, amxd_path: str | Path, *,
             befores[slot] = params
     if slots is None:
         unreadable: list[int] = []
-        slots = find_device_instances(client, name, unreadable)
+        classes = _scan_devices(client, name, unreadable)
+        slots = list(classes)
         if unreadable:
             warnings.append(
                 f"couldn't list devices on {len(unreadable)} track(s) (group tracks need "
@@ -379,6 +440,7 @@ def reload_device(client: LiveClient, amxd_path: str | Path, *,
         if cache is not None and slots:
             cache.layout = layout
             cache.slots[name] = list(slots)
+            cache.classes[name] = classes
             cache.warnings[name] = list(warnings)
 
     if not slots:
@@ -395,29 +457,41 @@ def reload_device(client: LiveClient, amxd_path: str | Path, *,
     result = ReloadResult(name, "replace_device", slots, warnings=warnings)
     use_replace = True
     for track_index, device_index in slots:
+        slot = track_index, device_index
+        # A full scan or an earlier swap can take seconds. Check again at
+        # the point of use, even if parameter restoration is disabled.
+        if slot in befores and len(slots) == 1:
+            before = befores[slot]
+        else:
+            current_name, before = _device_params(client, *slot)
+            if current_name != name:
+                raise LiveCommandError(f"slot changed before replacing {name}")
+            _check_slot(client, *slot, name, classes.get(slot))
         if not keep_parameters:
             before = []
-        elif (track_index, device_index) in befores:
-            before = befores[(track_index, device_index)]
-        else:
-            before = _parameters(client, track_index, device_index)
-        use_replace = _swap(client, track_index, device_index, uri, use_replace)
+        if cache is not None and before:
+            # A lost reply doesn't tell us whether Live performed the swap.
+            cache.pending[uri] = _PendingRestore(slot, classes[slot], before)
+        try:
+            use_replace = _swap(client, *slot, uri, use_replace, name, classes[slot])
+        except LiveCommandError as exc:
+            if cache is not None and TIMED_OUT not in str(exc):
+                cache.pending.pop(uri, None)
+            raise
         if not use_replace:
             result.method = "delete+load"
-        try:
-            now_there = _device_params(client, track_index, device_index)[0]
-        except LiveCommandError:
-            now_there = None
+        now_there = _device_params(client, *slot, classes[slot])[0]
         if now_there != name:
             result.warnings.append(
                 f"track {track_index + 1}: slot {device_index + 1} holds "
                 f"{now_there or 'nothing'} after the swap; values not restored")
             if cache is not None:
                 cache.slots.pop(name, None)
+                cache.pending.pop(uri, None)
             continue
         if before:
             want = {p["name"] for p in before}
-            after = _wait_for_parameters(client, track_index, device_index, want,
+            after = _wait_for_parameters(client, track_index, device_index, name, want,
                                          settle_timeout, clock, sleep)
             missing = want - {p.get("name") for p in after}
             if missing:
@@ -425,5 +499,7 @@ def reload_device(client: LiveClient, amxd_path: str | Path, *,
                     f"track {track_index + 1}: not restored (gone or not loaded yet): "
                     + ", ".join(sorted(missing)))
             result.restored += _restore(client, track_index, device_index, before, after)
+        if cache is not None:
+            cache.pending.pop(uri, None)
     result.seconds = clock() - start
     return result

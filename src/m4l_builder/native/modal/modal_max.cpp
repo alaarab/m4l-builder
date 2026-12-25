@@ -49,8 +49,10 @@ static void sendStatus(Object *x,int slot,const char *message) {
     t_atom a[2];atom_setlong(a,slot);atom_setsym(a+1,gensym(message));
     outlet_anything(x->messages,gensym("status"),2,a);
 }
-static void enqueue(Object *x,const Event &e) {
-    if(!x->impl->queue.push(e)) x->impl->panic.store(true);
+static bool enqueue(Object *x,const Event &e) {
+    if(x->impl->queue.push(e)) return true;
+    x->impl->panic.store(true);
+    return false;
 }
 static void emitModel(Object *x,int slot,const Model &m) {
     t_atom a[7+modes*5];
@@ -85,10 +87,11 @@ static void poll(Object *x) {
     }
     if(p->ready.load(std::memory_order_acquire)) {
         if(p->worker.joinable()) p->worker.join();
-        if(p->result.ok) {
-            Event e;e.type=2;e.a=p->resultSlot;e.model=p->result.model;enqueue(x,e);
-            emitModel(x,p->resultSlot,p->result.model);
-        }
+        const bool accepted=p->result.deliver([&](const Model &model) {
+            Event e;e.type=2;e.a=p->resultSlot;e.model=model;
+            return enqueue(x,e);
+        });
+        if(accepted) emitModel(x,p->resultSlot,p->result.model);
         sendStatus(x,p->resultSlot,p->result.message.c_str());
         p->ready=false;p->busy=false;
     }

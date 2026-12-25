@@ -2,6 +2,8 @@
 
 from .objects import newobj, patchline
 
+_PRESET_OUTLETS = ("preset", "int", "preset", "int", "")
+
 
 def preset_manager(id_prefix: str, num_presets: int = 8) -> tuple:
     """Create a Max 'preset' object with a umenu for slot selection.
@@ -11,9 +13,8 @@ def preset_manager(id_prefix: str, num_presets: int = 8) -> tuple:
     """
     p = id_prefix
     boxes = [
-        newobj(f"{p}_preset", "preset", numinlets=1, numoutlets=3,
-               outlettype=["", "", ""],
-               patching_rect=[30, 150, 60, 20]),
+        newobj(f"{p}_preset", "preset", numinlets=1, numoutlets=len(_PRESET_OUTLETS),
+               outlettype=list(_PRESET_OUTLETS), patching_rect=[30, 150, 60, 20]),
         newobj(f"{p}_menu", f"umenu {' '.join(str(i + 1) for i in range(num_presets))}",
                numinlets=1, numoutlets=3,
                outlettype=["", "", ""],
@@ -32,9 +33,8 @@ def add_preset_buttons(device, x: int, y: int, num_presets: int = 8) -> list:
     all added box IDs.
     """
     preset_id = device.add_newobj(
-        "preset_mgr", "preset",
-        numinlets=1, numoutlets=3,
-        patching_rect=[x, y + 40, 60, 20],
+        "preset_mgr", "preset", numinlets=1, numoutlets=len(_PRESET_OUTLETS),
+        outlettype=list(_PRESET_OUTLETS), patching_rect=[x, y + 40, 60, 20],
     )
 
     btn_w, btn_h = 40, 20

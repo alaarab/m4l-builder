@@ -83,6 +83,26 @@ jobs:
       - name: Build package
         if: *run_tests
         run: uv build
+      - name: Exercise the installed wheel in a temporary User Library
+        if: needs.scope.outputs.code == 'true' && matrix.python-version == '3.12'
+        timeout-minutes: 3
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/m4l-first-use.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          uv venv --python 3.12 "$work/venv"
+          uv pip install --no-index --python "$work/venv/bin/python" dist/*.whl
+          cd "$work"
+          unset PYTHONPATH
+          export M4L_USER_LIBRARY="$work/User Library"
+          cli="$work/venv/bin/m4l"
+          device="$M4L_USER_LIBRARY/Presets/Audio Effects/Max Audio Effect/My Gain.amxd"
+          "$cli" new "My Gain" --type audio
+          "$cli" build my_gain/build.py
+          "$cli" inspect "$device" --json
+          "$cli" preview "$device" --out panel.svg
+          "$cli" render "$device" --param Gain=-6 --seconds 0.05 --check --out wet.wav
+          test -s panel.svg
+          test -s wet.wav
       - name: Pytest
         if: *run_tests
         run: uv run pytest --cov=m4l_builder --cov-report=term-missing
