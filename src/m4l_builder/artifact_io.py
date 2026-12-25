@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -15,7 +16,7 @@ from pathlib import Path
 def _publication_lock(folder: Path):
     """Serialize writers sharing sidecars, including builds of different devices."""
     # Neither lock survives process exit. Windows cannot flock a directory.
-    if os.name == "nt":
+    if sys.platform == "win32":
         flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_TEMPORARY
 
         def acquire() -> int:

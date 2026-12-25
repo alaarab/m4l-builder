@@ -1700,8 +1700,8 @@ def check_import(source: SourceDevice, script_path: str | Path) -> list[str]:
                                     extra_dependencies=set(source.unlisted))
         if rebuilt.device_type != source.device_type:
             diffs.append(f"device type: {source.device_type} != {rebuilt.device_type}")
-        for name, content in source.assets.items():
-            if rebuilt.assets.get(name) != content:
+        for name, original in source.assets.items():
+            if rebuilt.assets.get(name) != original:
                 diffs.append(f"support file differs: {name}")
         return diffs
 
@@ -1720,9 +1720,9 @@ def check_import(source: SourceDevice, script_path: str | Path) -> list[str]:
         content = asset.content
         rebuilt_assets[asset.filename] = (content if isinstance(content, bytes)
                                           else content.encode(asset.encoding))
-    for name, content in source.assets.items():
+    for name, original in source.assets.items():
         if name not in rebuilt_assets:
             diffs.append(f"support file not rebuilt: {name}")
-        elif rebuilt_assets[name] != content:
+        elif rebuilt_assets[name] != original:
             diffs.append(f"support file differs: {name}")
     return diffs

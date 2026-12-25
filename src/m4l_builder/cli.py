@@ -218,8 +218,13 @@ def _out_redirect(out: str) -> Redirect:
     if out_path.suffix.lower() == ".amxd":
         return _SingleOutput(out)
 
+    written: set[str] = set()
+
     def redirect(device: Device, requested: str | None) -> str:
         name = Path(requested).name if requested else f"{device.name}.amxd"
+        if name.casefold() in written:
+            raise ScriptError(f"--out {out}: the script builds more than one {name}")
+        written.add(name.casefold())
         return str(out_path / name)
 
     return redirect

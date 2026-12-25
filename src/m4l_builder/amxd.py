@@ -317,10 +317,11 @@ def device_from_amxd(path: str):
     device.is_mpe = bool(patcher.get("is_mpe"))
     types = source.asset_types
     native_members = source.native_members
-    for name, content in source.assets.items():
-        category = "js" if name.endswith(".js") else "support"
-        device.register_asset(name, content, asset_type=types.get(name) or footer_type_for(name),
-                              category="frozen" if name in native_members else category)
+    for filename, content in source.assets.items():
+        category = "js" if filename.endswith(".js") else "support"
+        device.register_asset(filename, content,
+                              asset_type=types.get(filename) or footer_type_for(filename),
+                              category="frozen" if filename in native_members else category)
     if source.missing or source.unsafe:
         warnings.warn("Unable to restore dependencies: "
                       + ", ".join(source.missing + source.unsafe), stacklevel=2)

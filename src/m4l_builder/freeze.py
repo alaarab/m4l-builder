@@ -202,7 +202,7 @@ def extract_frozen_amxd(data: bytes) -> dict[str, bytes]:
     foot_end = foot + footer_size
     if footer_size < 8 or foot_end > len(data):
         raise ValueError("invalid frozen dlst footer size")
-    while pos < foot_end:
+    while any(data[pos:foot_end]):  # zero padding may follow the last entry
         if pos + 8 > foot_end or data[pos:pos + 4] != b"dire":
             raise ValueError("invalid frozen dire header")
         entry_size = struct.unpack(">I", data[pos + 4:pos + 8])[0]
@@ -227,7 +227,7 @@ def extract_frozen_amxd(data: bytes) -> dict[str, bytes]:
             elif tag == b"of32":
                 off = struct.unpack(">I", payload[:4])[0]
             fp += fsize
-        if fp != len(fields) or not fname or size is None or off is None:
+        if any(fields[fp:]) or not fname or size is None or off is None:
             raise ValueError("incomplete frozen dire entry")
         if off < 16 or off + size > footer_offset:
             raise ValueError("invalid frozen dire file extent")

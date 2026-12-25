@@ -499,3 +499,13 @@ def test_watch_interrupt_during_probe_closes_client(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.LiveClient, "close", lambda self: closed.append(self))
     assert cli.watch(tmp_path / "build.py", live=True) == 0
     assert len(closed) == 1
+
+
+def test_out_folder_refuses_two_builds_with_one_file_name(tmp_path, capsys):
+    script = _write(tmp_path / "pair.py", """
+        from m4l_builder import AudioEffect
+        AudioEffect("First", 100, 100).build("a/Same.amxd")
+        AudioEffect("Second", 100, 100).build("b/Same.amxd")
+    """)
+    assert main(["build", str(script), "--out", str(tmp_path / "dist")]) == 1
+    assert "more than one Same.amxd" in capsys.readouterr().err
