@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import warnings
+from dataclasses import replace
 
-from .artifact_io import write_artifacts
+from .artifact_io import _install, _installation, _relative_name
 from .constants import DEVICE_TYPE_CODES
 from .container import build_amxd
 from .patcher import build_patcher
@@ -205,10 +207,41 @@ def prepare_device_patcher(device, *, validate=None) -> dict:
     return patcher
 
 
+def _rename_scripts(patcher: dict, names: dict[str, str]) -> None:
+    for dep in patcher.get("dependency_cache", []):
+        if dep.get("name") in names:
+            dep["name"] = names[dep["name"]]
+    for entry in patcher.get("boxes", []):
+        box = entry.get("box", entry)
+        if box.get("maxclass") in ("jsui", "v8ui") and box.get("filename") in names:
+            box["filename"] = names[box["filename"]]
+        if isinstance(box.get("patcher"), dict):
+            _rename_scripts(box["patcher"], names)
+
+
 def build_device(device, output_path: str, *, validate=None) -> int:
-    """Stage the complete device and sidecars, then install them together."""
-    data = device_to_bytes(device, validate=validate)
-    return write_artifacts(output_path, data, assets=device.assets())
+    """Keep generated script names unless another device uses different code."""
+    patcher = prepare_device_patcher(device, validate=validate)
+    assets = list(device.assets())
+    with _installation(output_path) as target:
+        renamed = {}
+        for i, asset in enumerate(assets):
+            if not asset.fallback_filename:
+                continue
+            path = target.parent / _relative_name(target.parent, asset.filename)
+            content = asset.content
+            data = content.encode(asset.encoding) if isinstance(content, str) else content
+            if path.is_file() and path.read_bytes() != data:
+                fallback = target.parent / _relative_name(target.parent, asset.fallback_filename)
+                if fallback.exists() and fallback.read_bytes() != data:
+                    raise FileExistsError(f"Conflicting display script: {fallback}")
+                renamed[asset.filename] = asset.fallback_filename
+                assets[i] = replace(asset, filename=asset.fallback_filename)
+        if renamed:
+            patcher = copy.deepcopy(patcher)
+            _rename_scripts(patcher["patcher"], renamed)
+        data = build_amxd(patcher, DEVICE_TYPE_CODES[device.device_type])
+        return _install(target, data, assets=assets)
 
 
 def device_from_amxd(path: str):

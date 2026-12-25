@@ -15,6 +15,7 @@ class Asset:
     asset_type: str = "TEXT"
     category: str = "support"
     encoding: str = "utf-8"
+    fallback_filename: str | None = None
 
     def dependency_entry(self) -> dict:
         """Return the Max dependency cache entry for this asset."""

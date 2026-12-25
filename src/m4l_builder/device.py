@@ -277,6 +277,15 @@ class Device(CompositeWidgetsMixin, GraphContainer):
         if spec is not None:
             self.register_parameter(spec, box_id=str(box_ref))
 
+    def _display_script(self, box_id, filename, code, content_address):
+        name = filename or f"{box_id}.js"
+        if content_address:
+            name = js_sidecar_name(name, code)
+        asset = self.register_asset(name, code, asset_type="TEXT", category="js")
+        if not filename and not content_address:
+            asset.fallback_filename = js_sidecar_name(name, code)
+        return name
+
     def add_jsui(
         self,
         id: str,
@@ -300,10 +309,7 @@ class Device(CompositeWidgetsMixin, GraphContainer):
         """
         if validate_contract:
             validate_jsui_contract(js_code, static=static)
-        js_filename = js_filename or f"{id}.js"
-        if content_address:
-            js_filename = js_sidecar_name(js_filename, js_code)
-        self.register_asset(js_filename, js_code, asset_type="TEXT", category="js")
+        js_filename = self._display_script(id, js_filename, js_code, content_address)
         return self.add_box(
             jsui(
                 id,
@@ -341,10 +347,7 @@ class Device(CompositeWidgetsMixin, GraphContainer):
         """
         if validate_contract:
             validate_v8ui_contract(js_code)
-        js_filename = js_filename or f"{id}.js"
-        if content_address:
-            js_filename = js_sidecar_name(js_filename, js_code)
-        self.register_asset(js_filename, js_code, asset_type="TEXT", category="js")
+        js_filename = self._display_script(id, js_filename, js_code, content_address)
         return self.add_box(
             v8ui(
                 id,

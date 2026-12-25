@@ -2,33 +2,112 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import tempfile
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 
-def write_artifacts(output_path, data: bytes, *, assets=()) -> int:
-    """Install sidecars before the binary, retaining originals until success.
+@contextmanager
+def _publication_lock(folder: Path):
+    """Serialize writers sharing sidecars, including builds of different devices."""
+    # Neither lock survives process exit. Windows cannot flock a directory.
+    if os.name == "nt":
+        flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_TEMPORARY
 
-    Each replacement is atomic on the destination filesystem. A failed stage
-    leaves the installation untouched; a failed commit restores earlier files.
-    If rollback itself fails, keep the recovery directory and report its path.
-    """
+        def acquire() -> int:
+            return os.open(folder / ".m4l-publish.lock", flags)
+    else:
+        import fcntl
+
+        def acquire() -> int:
+            fd = os.open(folder, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BaseException:
+                os.close(fd)
+                raise
+            return fd
+
+    for attempt in range(601):
+        try:
+            fd = acquire()
+            break
+        except (BlockingIOError, FileExistsError):
+            if attempt == 600:
+                raise TimeoutError(f"Timed out waiting to install files in {folder}") from None
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        os.close(fd)
+
+
+def _relative_name(folder: Path, filename: str) -> Path:
+    name = Path(filename)
+    if (name.anchor or ".." in name.parts or name == Path(".")
+            or name.parts[0].startswith(".m4l-build-")
+            or not (folder / name).resolve().is_relative_to(folder.resolve())):
+        raise ValueError(f"asset filename must stay inside the output directory: {name}")
+    return name
+
+
+def _rollback(staging: Path) -> None:
+    """Undo installed files only. Repeating this after another crash is safe."""
+    folder = staging.parent
+    journal = staging / "pending.json"
+    plan = json.loads(journal.read_bytes())
+    if (plan.get("installation") != staging.name or not plan.get("files")
+            or not all((staging / part).is_dir() and not (staging / part).is_symlink()
+                       for part in ("old", "new"))):
+        raise ValueError(f"Invalid installation journal at {journal}")
+    for filename, existed in reversed(plan["files"]):
+        name = _relative_name(folder, filename)
+        if (staging / "new" / name).exists():
+            continue  # never published
+        dest = folder / name
+        original = staging / "old" / _relative_name(staging / "old", filename)
+        if existed:
+            if original.exists():  # otherwise already restored
+                os.replace(original, dest)
+        else:
+            dest.unlink(missing_ok=True)
+    journal.unlink()
+
+
+@contextmanager
+def _installation(output_path):
     target = Path(output_path).absolute()
-    target.parent.mkdir(parents=True, exist_ok=True)
+    folder = target.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    with _publication_lock(folder):
+        for journal in folder.glob(".m4l-build-*/pending.json"):
+            if not journal.parent.is_symlink() and not journal.is_symlink():
+                _rollback(journal.parent)
+                shutil.rmtree(journal.parent)
+        yield target
+
+
+def write_artifacts(output_path, data: bytes, *, assets=()) -> int:
+    """Recover any interrupted installation, then install sidecars before the binary."""
+    with _installation(output_path) as target:
+        return _install(target, data, assets=assets)
+
+
+def _install(target: Path, data: bytes, *, assets=()) -> int:
+    """Publish under the directory lock, retaining originals until success."""
     staging = Path(tempfile.mkdtemp(prefix=".m4l-build-", dir=target.parent))
     fresh, backup = staging / "new", staging / "old"
-    fresh.mkdir()
-    backup.mkdir()
+    journal = staging / "pending.json"
     names = []
-    committed = []
-    recoverable = True
     try:
+        fresh.mkdir()
+        backup.mkdir()
         for asset in assets:
-            name = Path(asset.filename)
-            if name.is_absolute() or ".." in name.parts or name == Path("."):
-                raise ValueError(f"asset filename must stay inside the output directory: {name}")
+            name = _relative_name(target.parent, asset.filename)
             if name == Path(target.name) or name in names:
                 raise ValueError(f"duplicate output filename: {name}")
             (fresh / name).parent.mkdir(parents=True, exist_ok=True)
@@ -36,31 +115,31 @@ def write_artifacts(output_path, data: bytes, *, assets=()) -> int:
             names.append(name)
         (fresh / target.name).write_bytes(data)
         names.append(Path(target.name))
-        # Prepare every backup before touching any installed file.
+        entries = []
         for name in names:
             dest = target.parent / name
-            if dest.exists():
+            existed = dest.exists()
+            entries.append((str(name), existed))
+            if existed:
                 (backup / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(dest, backup / name)
+        # Make the full rollback plan visible before the first replacement.
+        plan = {"installation": staging.name, "files": entries}
+        (staging / "plan").write_text(json.dumps(plan), encoding="utf-8")
+        os.replace(staging / "plan", journal)
         try:
             for name in names:
                 dest = target.parent / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(fresh / name, dest)
-                committed.append(name)
+            journal.unlink()
         except BaseException:
-            for name in reversed(committed):
-                dest = target.parent / name
-                try:
-                    if (backup / name).exists():
-                        os.replace(backup / name, dest)
-                    else:
-                        dest.unlink()
-                except OSError as exc:
-                    recoverable = False
-                    raise OSError(f"Artifact rollback failed; originals retained at {backup}") from exc
+            try:
+                _rollback(staging)
+            except OSError as exc:
+                raise OSError(f"Artifact rollback failed; originals retained at {backup}") from exc
             raise
     finally:
-        if recoverable:
+        if not journal.exists():
             shutil.rmtree(staging)
     return len(data)
