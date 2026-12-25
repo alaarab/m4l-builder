@@ -35,6 +35,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from . import objects, theme, ui
+from .artifact_io import write_artifacts
+from .assets import Asset
 from .constants import DEVICE_TYPE_CODES
 from .device import Device
 from .dsp import stereo_io
@@ -1180,7 +1182,8 @@ class ImportedDevice:
     box_count: int
     line_count: int
 
-    def write(self, script_path: str | Path) -> list[Path]:
+    def write(self, script_path: str | Path, *, overwrite: bool = True,
+              verify: Callable[[Path], None] | None = None) -> list[Path]:
         """Write the script and its support files; returns every path written."""
         script_path = Path(script_path)
         folder = script_path.parent.resolve()
@@ -1188,14 +1191,10 @@ class ImportedDevice:
         for name, target in targets.items():
             if not _safe_name(name) or not target.resolve().is_relative_to(folder):
                 raise ValueError(f"support file would land outside {script_path.parent}: {name}")
-        script_path.parent.mkdir(parents=True, exist_ok=True)
-        script_path.write_text(self.script, encoding="utf-8")
-        written = [script_path]
-        for name, target in targets.items():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(self.files[name])
-            written.append(target)
-        return written
+        assets = [Asset(name, content) for name, content in self.files.items()]
+        write_artifacts(script_path, self.script.encode("utf-8"), assets=assets,
+                        verify=verify, overwrite=overwrite)
+        return [script_path, *targets.values()]
 
 
 def _named_themes() -> dict[str, Any]:

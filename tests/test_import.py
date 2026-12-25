@@ -354,3 +354,35 @@ def test_device_names_with_quotes_and_backslashes_give_a_runnable_script(tmp_pat
     result.write(script)
     assert check_import(result.source, script) == []
     assert rebuild_from_script(script).name == 'Say """hi""" \\Unit'
+
+
+def test_forced_import_stage_failure_preserves_edited_project(tmp_path, monkeypatch):
+    source = _handmade(tmp_path)
+    out = tmp_path / "edited"
+    out.mkdir()
+    for name in ("build.py", *HANDMADE_FILES):
+        (out / name).write_bytes(b"edited")
+    write = Path.write_bytes
+
+    def disk_full(path, data):
+        if path.name == "helper.js":
+            raise OSError("disk full")
+        return write(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", disk_full)
+    assert main(["import", str(source), "--out", str(out), "--force"]) == 1
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == {
+        name: b"edited" for name in ("build.py", *HANDMADE_FILES)}
+
+
+def test_forced_import_verifies_before_replacing_existing_script(tmp_path, monkeypatch):
+    from m4l_builder import importer
+
+    source = _handmade(tmp_path)
+    target = tmp_path / "out" / "build.py"
+    target.parent.mkdir()
+    target.write_bytes(b"edited")
+    monkeypatch.setattr(importer, "check_import", lambda *_: ["mismatch"])
+    assert main(["import", str(source), "--out", str(target), "--force"]) == 1
+    assert target.read_bytes() == b"edited"
+    assert list(target.parent.iterdir()) == [target]

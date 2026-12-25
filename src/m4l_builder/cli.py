@@ -635,7 +635,20 @@ def _cmd_import(args) -> int:
         print(f"m4l import: {clashes[0]} already exists (pass --force to overwrite)",
               file=sys.stderr)
         return 1
-    written = result.write(target)
+
+    def verify(staged: Path) -> None:
+        try:
+            diffs = check_import(result.source, staged)
+        except Exception as exc:
+            raise ScriptError(f"round-trip check failed: {type(exc).__name__}: {exc}") from exc
+        if diffs:
+            raise ScriptError("round-trip: the script does NOT rebuild an identical device:\n"
+                              + "\n".join(f"  - {diff}" for diff in diffs))
+
+    # A fresh import with missing dependencies still leaves a script to edit.
+    # Never replace existing work with a failed round trip.
+    preflight = args.force and not args.no_check
+    written = result.write(target, overwrite=args.force, verify=verify if preflight else None)
     print(f"created {target}")
     for path in written[1:]:
         print(f"        {path}  (support file)")
@@ -654,16 +667,8 @@ def _cmd_import(args) -> int:
         print(f"ignored support files pointing outside the device folder: "
               f"{', '.join(result.source.unsafe)}")
     if not args.no_check:
-        try:
-            diffs = check_import(result.source, target)
-        except Exception as exc:  # the generated script itself failed to run
-            print(f"round-trip check failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-            return 1
-        if diffs:
-            print("round-trip: the script does NOT rebuild an identical device:")
-            for diff in diffs:
-                print(f"  - {diff}")
-            return 1
+        if not preflight:
+            verify(target)
         print("round-trip: the script rebuilds an identical device (box IDs aside)")
     print(f"next:   m4l build {target}    (or: m4l watch {target})")
     return 0

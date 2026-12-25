@@ -91,13 +91,13 @@ def _installation(output_path):
         yield target
 
 
-def write_artifacts(output_path, data: bytes, *, assets=()) -> int:
+def write_artifacts(output_path, data: bytes, *, assets=(), verify=None, overwrite=True) -> int:
     """Recover any interrupted installation, then install sidecars before the binary."""
     with _installation(output_path) as target:
-        return _install(target, data, assets=assets)
+        return _install(target, data, assets=assets, verify=verify, overwrite=overwrite)
 
 
-def _install(target: Path, data: bytes, *, assets=()) -> int:
+def _install(target: Path, data: bytes, *, assets=(), verify=None, overwrite=True) -> int:
     """Publish under the directory lock, retaining originals until success."""
     staging = Path(tempfile.mkdtemp(prefix=".m4l-build-", dir=target.parent))
     fresh, backup = staging / "new", staging / "old"
@@ -115,12 +115,16 @@ def _install(target: Path, data: bytes, *, assets=()) -> int:
             names.append(name)
         (fresh / target.name).write_bytes(data)
         names.append(Path(target.name))
+        if verify is not None:
+            verify(fresh / target.name)
         entries = []
         for name in names:
             dest = target.parent / name
             existed = dest.exists()
             entries.append((str(name), existed))
             if existed:
+                if not overwrite:
+                    raise FileExistsError(f"{dest} already exists (pass --force to overwrite)")
                 (backup / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(dest, backup / name)
         # Make the full rollback plan visible before the first replacement.
