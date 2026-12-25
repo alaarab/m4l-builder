@@ -348,7 +348,8 @@ def test_cache_skips_the_scan_while_the_set_is_unchanged(library):
     scans = _scans(live)
     assert scans >= 2
     result = reload_device(live, amxd, library=root, sleep=_no_sleep, cache=cache)
-    assert _scans(live) == scans  # no get_track_info this time
+    # Only the track holding the copy is read again, to confirm its class.
+    assert [p["track_index"] for c, p in live.calls if c == "get_track_info"][scans:] == [1]
     assert result.slots == [(1, 0)]
 
 
@@ -590,16 +591,33 @@ def test_pending_values_are_never_written_to_a_changed_slot(library):
     with pytest.raises(LiveCommandError, match="slot changed"):
         reload_device(live, amxd, library=root, cache=cache, sleep=_no_sleep)
     assert not any(cmd == "set_device_parameter" for cmd, _ in live.calls)
+    # Reported once; a restored slot reloads again on the next save.
+    live.tracks[0][0]["class_name"] = "MxDeviceAudioEffect"
+    assert reload_device(live, amxd, library=root, cache=cache,
+                         sleep=_no_sleep).method == "replace_device"
 
 
-@pytest.mark.parametrize("reason", [TIMED_OUT, "Main and Return Tracks have no 'Arm' state!"])
-def test_incomplete_scan_never_inserts_a_duplicate_device(library, reason):
+def test_cache_never_swaps_a_plugin_that_took_the_same_name(library):
+    root, amxd = library
+    live = FakeLive([[_device("My Gain", _params(Gain=(-9, -70, 6)))]],
+                    _device("My Gain", _params(Gain=(0, -70, 6))))
+    cache = SlotCache()
+    reload_device(live, amxd, library=root, cache=cache, sleep=_no_sleep)
+    live.tracks[0][0]["class_name"] = "PluginDevice"
+    live.calls.clear()
+    live.selected = (0, None)
+    reload_device(live, amxd, library=root, cache=cache, sleep=_no_sleep)
+    assert live.tracks[0][0]["class_name"] == "PluginDevice"
+    assert not any(cmd == "replace_device" for cmd, _ in live.calls)
+
+
+def test_incomplete_scan_never_inserts_a_duplicate_device(library):
     root, amxd = library
 
     class Incomplete(FakeLive):
         def call(self, command, params=None):
             if command == "get_track_info" and params["track_index"] == 1:
-                raise LiveCommandError(f"get_track_info: {reason}")
+                raise LiveCommandError(f"get_track_info: {TIMED_OUT}")
             return super().call(command, params)
 
     live = Incomplete([[], [_device("My Gain", _params())]], _device("My Gain", _params()))

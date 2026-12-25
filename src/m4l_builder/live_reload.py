@@ -188,6 +188,8 @@ def _scan_devices(client: LiveClient, name: str,
         try:
             info = client.call("get_track_info", {"track_index": track_index})
         except LiveCommandError as exc:
+            # Only older versions' group track failure is safe to skip. After any
+            # other one, a copy could be missed and loaded a second time.
             if not best_effort and "have no 'Arm' state" not in str(exc):
                 raise
             if unreadable is not None:
@@ -391,11 +393,18 @@ def reload_device(client: LiveClient, amxd_path: str | Path, *,
     # the next save would treat the new patcher's defaults as user settings.
     if cache is not None and uri in cache.pending and keep_parameters:
         pending = cache.pending[uri]
-        _check_slot(client, *pending.slot, name, pending.device_class)
-        wanted = {p["name"] for p in pending.remaining}
-        current = _wait_for_parameters(client, *pending.slot, name, wanted,
-                                       settle_timeout, clock, sleep)
-        _restore(client, *pending.slot, pending.remaining, current)
+        try:
+            _check_slot(client, *pending.slot, name, pending.device_class)
+            wanted = {p["name"] for p in pending.remaining}
+            current = _wait_for_parameters(client, *pending.slot, name, wanted,
+                                           settle_timeout, clock, sleep)
+            _restore(client, *pending.slot, pending.remaining, current)
+        except LiveCommandError as exc:
+            # A removed device or a refused value won't recover. Report it once
+            # so the next save can reload again.
+            if TIMED_OUT not in str(exc):
+                del cache.pending[uri]
+            raise
         del cache.pending[uri]
 
     layout = _layout(client) if cache is not None else None
@@ -411,6 +420,9 @@ def reload_device(client: LiveClient, amxd_path: str | Path, *,
         for slot in slots:  # each remembered slot must still hold the device
             try:
                 device_name, params = _device_params(client, *slot, classes.get(slot))
+                # The parameter reply may omit the class, so a plug-in with the
+                # same name would pass on its name alone.
+                _check_slot(client, *slot, name, classes.get(slot))
             except LiveCommandError:
                 device_name, params = None, []
             if device_name != name:
@@ -421,9 +433,6 @@ def reload_device(client: LiveClient, amxd_path: str | Path, *,
         unreadable: list[int] = []
         classes = _scan_devices(client, name, unreadable)
         slots = list(classes)
-        if unreadable and not slots:
-            raise LiveCommandError(
-                f"couldn't list devices on {len(unreadable)} track(s); skipped loading {name}")
         if unreadable:
             warnings.append(
                 f"couldn't list devices on {len(unreadable)} track(s) (group tracks need "
