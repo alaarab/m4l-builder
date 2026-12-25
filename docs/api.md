@@ -38,6 +38,8 @@ All place objects in presentation mode at `rect=[x, y, w, h]`. Any Max attribute
 `device.add_live_gain(id, varname, rect, **kwargs)` -- Gain fader with metering
 `device.add_multislider(id, rect, **kwargs)` -- Multi-value slider array
 `device.add_jsui(id, rect, *, js_code, js_filename=None, numinlets=1, numoutlets=0, **kwargs)` -- Custom JS canvas
+
+When a generated jsui or v8ui script name is used by another device in the folder for different code, the build adds a content hash to the new filename. An explicit `js_filename` stays fixed. Pass `content_address=True` to always include the hash.
 `device.add_adsrui(id, rect, **kwargs)` -- ADSR envelope editor
 `device.add_live_drop(id, rect, **kwargs)` -- Drag-and-drop file target
 `device.add_bpatcher(id, rect, patcher_name, **kwargs)` -- Embedded sub-patcher

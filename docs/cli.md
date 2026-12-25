@@ -226,7 +226,7 @@ in the output. It exits 1 when the rebuilt device differs. See
 m4l render SCRIPT|DEVICE.amxd [--in WAV | --signal sine|noise|impulse|silence]
            [--out WAV] [--param NAME=VALUE ...] [--seconds S] [--samplerate HZ]
            [--level DB] [--freq HZ] [--seed N] [--device NAME] [--strict]
-           [--check] [--json]
+           [--check] [--allow-silence] [--json]
 ```
 
 Runs the device's audio path in Python, without Live: `plugin~` to `plugout~`
@@ -254,7 +254,9 @@ wrote wide.wav (24-bit PCM)
 `change` is the level of output minus input, relative to the input. When the
 output is the input untouched (a gen~ that failed to compile, a parameter that
 isn't wired) the line ends `<- DRY`, and `--check` makes that, or any NaN/Inf
-in the output, exit 1. `--json` prints the same numbers for scripts.
+in the output, exit 1. A silent result for a non-silent input also fails
+`--check` unless you pass `--allow-silence` for an intentional mute.
+`--json` prints the same numbers for scripts.
 
 A device that holds anything the renderer can't run fails with the box's id,
 rather than rendering something wrong. See [Offline render](render.md) for what

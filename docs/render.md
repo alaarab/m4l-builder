@@ -87,12 +87,17 @@ Each check returns a `Check` that is truthy when it passes and carries a
 | `check_not_dry(result)` | on at least one channel, output minus input is no more than 60 dB below the input |
 | `check_identity(result, tolerance=1e-6)` | every output sample equals the input |
 | `check_silent(result, floor_db=-120)` | the output peak stays under the floor (render silence) |
+| `check_output(result)` | at least one output sample is finite and nonzero |
 | `check_finite(result)` | no NaN or infinity in the output |
 
 `audit(device, engaged=..., bypass=...)` renders the device five or six times
 and returns the checks as one report: not dry with `engaged` parameters, silent
 in gives silent out, no NaN/Inf with full-scale noise, sine and impulse, and
 (when you pass `bypass`) identity with `bypass` parameters.
+
+The engaged noise check also requires output. For an intentional mute use
+`audit(..., allow_silence=True)` or `m4l render --check --allow-silence`.
+Rendering always requires at least one connection to `plugout~`.
 
 `summarize(channels, samplerate)`, or `result.summary()` for both sides,
 reports per channel the RMS and peak in dBFS, a count of NaN/Inf samples, and
