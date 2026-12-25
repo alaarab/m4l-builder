@@ -10,6 +10,8 @@ All snippets satisfy the v8ui contract (mgraphics bootstrap + paint + redraw) an
 embed ``design_system_js()`` for the shared glow/shadow helpers.
 """
 
+import json
+
 from .design_system import design_system_js
 
 # ── shared drawing snippet: a premium rounded panel with depth ─────────────
@@ -108,11 +110,11 @@ def custom_knob_js(
         "mgraphics.autofill = 0;\n"
         "inlets = 1;\n"
         "outlets = 1;\n"
-        f'var LABEL = "{label}";\n'
+        f'var LABEL = {json.dumps(str(label))};\n'
         f"var ACCENT = [{accent}, 1.0];\n"
         f"var VMIN = {float(vmin)};\n"
         f"var VMAX = {float(vmax)};\n"
-        f'var UNIT = "{unit}";\n'
+        f'var UNIT = {json.dumps(str(unit))};\n'
         f"var DECIMALS = {int(decimals)};\n"
         f"var TEXT = [{text_color}];\n"
         f"var DIM = [{dim_color}];\n"
@@ -270,7 +272,7 @@ def custom_toggle_js(
         "mgraphics.autofill = 0;\n"
         "inlets = 1;\n"
         "outlets = 1;\n"
-        f'var LABEL = "{label}";\n'
+        f'var LABEL = {json.dumps(str(label))};\n'
         f"var ACCENT = [{accent}, 1.0];\n"
         f"var TEXT = [{text_color}];\n"
         f"var DIM = [{dim_color}];\n"
@@ -339,7 +341,7 @@ def custom_cycle_js(
     """
     is_glyph = glyphs is not None
     items = list(glyphs) if is_glyph else list(options or [])
-    items_js = "[" + ", ".join('"' + str(it) + '"' for it in items) + "]"
+    items_js = json.dumps([str(item) for item in items])
     icons = ""
     if is_glyph:
         from .ui_icons import ui_icons_js
@@ -355,7 +357,7 @@ def custom_cycle_js(
         f"var ITEMS = {items_js};\n"
         "var N = ITEMS.length;\n"
         f"var IS_GLYPH = {1 if is_glyph else 0};\n"
-        f'var LABEL = "{label}";\n'
+        f'var LABEL = {json.dumps(str(label))};\n'
         f"var ACCENT = [{accent}, 1.0];\n"
         f"var TEXT = [{text_color}];\n"
         f"var DIM = [{dim_color}];\n"
@@ -437,7 +439,7 @@ def custom_glyph_selector_js(
     from .ui_icons import ui_icons_js
 
     has_bg = bg_top is not None and bg_bot is not None
-    glyphs_js = "[" + ", ".join('"' + str(g) + '"' for g in glyphs) + "]"
+    glyphs_js = json.dumps([str(item) for item in glyphs])
     return (
         design_system_js() + "\n" + ui_icons_js() + "\n"
         "mgraphics.init();\n"
@@ -447,7 +449,7 @@ def custom_glyph_selector_js(
         "outlets = 1;\n"
         f"var GLYPHS = {glyphs_js};\n"
         "var N = GLYPHS.length;\n"
-        f'var LABEL = "{label}";\n'
+        f'var LABEL = {json.dumps(str(label))};\n'
         f"var ACCENT = [{accent}, 1.0];\n"
         f"var DIM = [{dim_color}];\n"
         f"var HASBG = {1 if has_bg else 0};\n"
@@ -527,7 +529,7 @@ def custom_segment_js(
     redraw; clicking a segment emits its index on outlet 0.
     """
     has_bg = bg_top is not None and bg_bot is not None
-    opts_js = "[" + ", ".join('"' + str(o) + '"' for o in options) + "]"
+    opts_js = json.dumps([str(item) for item in options])
     return (
         design_system_js() + "\n"
         "mgraphics.init();\n"
@@ -537,7 +539,7 @@ def custom_segment_js(
         "outlets = 1;\n"
         f"var OPTS = {opts_js};\n"
         "var N = OPTS.length;\n"
-        f'var LABEL = "{label}";\n'
+        f'var LABEL = {json.dumps(str(label))};\n'
         f"var ACCENT = [{accent}, 1.0];\n"
         f"var TEXT = [{text_color}];\n"
         f"var DIM = [{dim_color}];\n"
@@ -654,11 +656,11 @@ def custom_slider_js(
         "mgraphics.autofill = 0;\n"
         "inlets = 1;\n"
         "outlets = 1;\n"
-        f'var LABEL = "{label}";\n'
+        f'var LABEL = {json.dumps(str(label))};\n'
         f"var ACCENT = [{accent}, 1.0];\n"
         f"var VMIN = {float(vmin)};\n"
         f"var VMAX = {float(vmax)};\n"
-        f'var UNIT = "{unit}";\n'
+        f'var UNIT = {json.dumps(str(unit))};\n'
         f"var DECIMALS = {int(decimals)};\n"
         f"var ORIENT = {1 if orientation else 0};\n"
         f"var TEXT = [{text_color}];\n"
@@ -914,7 +916,7 @@ def custom_stepper_js(
     (when ``scrub``); the scroll wheel steps by 2% of the span or one ``step``,
     whichever is larger (Shift = the fine equivalent); double-click resets to
     ``initial``. The value lives in real
-    param units (``vmin``..``vmax``), quantized to ``step`` and shown with
+    param units (``vmin``..``vmax``), quantized to the active step and shown with
     ``decimals``. At the extremes the corresponding button dims (value>=vmax →
     ``+`` at 0.35 alpha). Inlet 0 receives ``set_value <v>`` (from the bound
     hidden ``live.dial``) to redraw; pointer mutations emit the new value (display
@@ -938,13 +940,13 @@ def custom_stepper_js(
         "mgraphics.autofill = 0;\n"
         "inlets = 1;\n"
         "outlets = 1;\n"
-        f'var LABEL = "{label}";\n'
+        f'var LABEL = {json.dumps(str(label))};\n'
         f"var ACCENT = [{accent}, 1.0];\n"
         f"var VMIN = {float(vmin)};\n"
         f"var VMAX = {float(vmax)};\n"
         f"var STEP = {float(step)};\n"
         f"var FINE = {float(fine_step)};\n"
-        f'var UNIT = "{unit}";\n'
+        f'var UNIT = {json.dumps(str(unit))};\n'
         f"var DECIMALS = {int(decimals)};\n"
         f"var SCRUB = {1 if scrub else 0};\n"
         f"var TEXT = [{text_color}];\n"
@@ -958,10 +960,11 @@ def custom_stepper_js(
         f"var value = {float(initial)};\n"
         "var dragging = false, drag_y0 = 0, drag_v0 = 0, hot = 0;\n"
         "function clampv(v) { return v < VMIN ? VMIN : (v > VMAX ? VMAX : v); }\n"
-        "function quantize(v) {\n"
-        "    if (STEP <= 0) return v;\n"
-        "    var n = Math.round((v - VMIN) / STEP);\n"
-        "    return VMIN + n * STEP;\n"
+        "function quantize(v, shift) {\n"
+        "    var grid = stepfor(shift);\n"
+        "    if (grid <= 0) return v;\n"
+        "    var n = Math.round((v - VMIN) / grid);\n"
+        "    return VMIN + n * grid;\n"
         "}\n"
         "function stepfor(shift) { return shift ? FINE : STEP; }\n"
         "function set_value(v) { value = clampv(v); mgraphics.redraw(); }\n"
@@ -979,11 +982,11 @@ def custom_stepper_js(
         "    var w = mgraphics.size[0];\n"
         "    var bw = btnw();\n"
         "    if (x <= bw) {\n"
-        "        value = clampv(quantize(value - stepfor(shift)));\n"
+        "        value = clampv(quantize(value - stepfor(shift), shift));\n"
         "        hot = -1; outlet(0, value); mgraphics.redraw(); return;\n"
         "    }\n"
         "    if (x >= w - bw) {\n"
-        "        value = clampv(quantize(value + stepfor(shift)));\n"
+        "        value = clampv(quantize(value + stepfor(shift), shift));\n"
         "        hot = 1; outlet(0, value); mgraphics.redraw(); return;\n"
         "    }\n"
         "    if (SCRUB) {\n"
@@ -1030,7 +1033,7 @@ def custom_stepper_js(
         "    var y = pk_y(pe, drag_y0);\n"
         "    var shift = pk_shift(pe);\n"
         "    var s = shift ? FINE : STEP;\n"
-        "    value = clampv(quantize(drag_v0 + (drag_y0 - y) / 10.0 * s));\n"
+        "    value = clampv(quantize(drag_v0 + (drag_y0 - y) / 10.0 * s, shift));\n"
         "    outlet(0, value); mgraphics.redraw();\n"
         "}\n"
         "function onpointerup(pe) { release(); }\n"
@@ -1059,7 +1062,7 @@ def custom_stepper_js(
         "    var span = VMAX - VMIN;\n"
         "    var step = (shift ? 0.0025 : 0.02) * span;\n"
         "    if (step < stepfor(shift)) step = stepfor(shift);\n"
-        "    value = clampv(quantize(value + (dy > 0 ? step : -step)));\n"
+        "    value = clampv(quantize(value + (dy > 0 ? step : -step), shift));\n"
         "    outlet(0, value);\n"
         "    mgraphics.redraw();\n"
         "}\n"
@@ -1163,11 +1166,11 @@ def custom_readout_js(
         "mgraphics.autofill = 0;\n"
         "inlets = 1;\n"
         "outlets = 1;\n"
-        f'var LABEL = "{label}";\n'
+        f'var LABEL = {json.dumps(str(label))};\n'
         f"var ACCENT = [{accent}, 1.0];\n"
         f"var VMIN = {float(vmin)};\n"
         f"var VMAX = {float(vmax)};\n"
-        f'var UNIT = "{unit}";\n'
+        f'var UNIT = {json.dumps(str(unit))};\n'
         f"var DECIMALS = {int(decimals)};\n"
         f"var TEXT = [{text_color}];\n"
         f"var DIM = [{dim_color}];\n"
