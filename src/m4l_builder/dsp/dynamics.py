@@ -70,7 +70,7 @@ def compressor(id_prefix: str) -> tuple:
     Wire audio L/R into {prefix}_abs_l / {prefix}_abs_r inlet 0 (detector) AND
     {prefix}_out_l / {prefix}_out_r inlet 0 (the signal to compress).
     Wire threshold (dB, negative) float into {prefix}_thresh_l inlet 1 and {prefix}_thresh_r inlet 1.
-    Wire ratio float (> 1) into {prefix}_ratio_l inlet 1 and {prefix}_ratio_r inlet 1.
+    Wire ratio float (>= 1, default 2) into {prefix}_ratio_l inlet 1 and {prefix}_ratio_r inlet 1.
     Wire attack ms into {prefix}_atk_l inlet 1 and {prefix}_atk_r inlet 1.
     Wire release ms into {prefix}_rel_l inlet 1 and {prefix}_rel_r inlet 1.
     Output from {prefix}_out_l / {prefix}_out_r outlet 0.
@@ -93,13 +93,19 @@ def compressor(id_prefix: str) -> tuple:
                             outlettype=["signal"],
                             patching_rect=[x, 180, 55, 20]))
         # Subtract threshold (threshold is negative dB, e.g. -20)
-        boxes.append(newobj(f"{p}_thresh_{ch}", "-~ 20.", numinlets=2, numoutlets=1,
+        boxes.append(newobj(f"{p}_thresh_{ch}", "-~ -20.", numinlets=2, numoutlets=1,
                             outlettype=["signal"],
                             patching_rect=[x, 210, 60, 20]))
-        # Compute gain reduction: excess * (1 - 1/ratio), clipped to positive
-        boxes.append(newobj(f"{p}_ratio_{ch}", "*~ 0.5", numinlets=2, numoutlets=1,
-                            outlettype=["signal"],
-                            patching_rect=[x, 240, 50, 20]))
+        # Keep the ratio control on inlet 1, with a 2:1 default. Subtract
+        # the compressed excess from the original: excess - excess / max(1, R).
+        boxes.append(newobj(f"{p}_ratio_{ch}", "+~ 2.", numinlets=2, numoutlets=1,
+                            outlettype=["signal"], patching_rect=[x + 100, 150, 50, 20]))
+        boxes.append(newobj(f"{p}_min_ratio_{ch}", "maximum~ 1.", numinlets=2, numoutlets=1,
+                            outlettype=["signal"], patching_rect=[x + 100, 180, 85, 20]))
+        boxes.append(newobj(f"{p}_compressed_{ch}", "/~", numinlets=2, numoutlets=1,
+                            outlettype=["signal"], patching_rect=[x + 100, 210, 30, 20]))
+        boxes.append(newobj(f"{p}_reduction_{ch}", "-~", numinlets=2, numoutlets=1,
+                            outlettype=["signal"], patching_rect=[x, 240, 30, 20]))
         boxes.append(newobj(f"{p}_clip_{ch}", "clip~ 0. 1000.", numinlets=3, numoutlets=1,
                             outlettype=["signal"],
                             patching_rect=[x, 270, 90, 20]))
@@ -119,8 +125,12 @@ def compressor(id_prefix: str) -> tuple:
         lines.append(patchline(f"{p}_abs_{ch}", 0, f"{p}_atk_{ch}", 0))
         lines.append(patchline(f"{p}_atk_{ch}", 0, f"{p}_adb_{ch}", 0))
         lines.append(patchline(f"{p}_adb_{ch}", 0, f"{p}_thresh_{ch}", 0))
-        lines.append(patchline(f"{p}_thresh_{ch}", 0, f"{p}_ratio_{ch}", 0))
-        lines.append(patchline(f"{p}_ratio_{ch}", 0, f"{p}_clip_{ch}", 0))
+        lines.append(patchline(f"{p}_ratio_{ch}", 0, f"{p}_min_ratio_{ch}", 0))
+        lines.append(patchline(f"{p}_min_ratio_{ch}", 0, f"{p}_compressed_{ch}", 1))
+        lines.append(patchline(f"{p}_thresh_{ch}", 0, f"{p}_compressed_{ch}", 0))
+        lines.append(patchline(f"{p}_thresh_{ch}", 0, f"{p}_reduction_{ch}", 0))
+        lines.append(patchline(f"{p}_compressed_{ch}", 0, f"{p}_reduction_{ch}", 1))
+        lines.append(patchline(f"{p}_reduction_{ch}", 0, f"{p}_clip_{ch}", 0))
         lines.append(patchline(f"{p}_clip_{ch}", 0, f"{p}_neg_{ch}", 0))
         lines.append(patchline(f"{p}_neg_{ch}", 0, f"{p}_lin_{ch}", 0))
         lines.append(patchline(f"{p}_lin_{ch}", 0, f"{p}_out_{ch}", 1))

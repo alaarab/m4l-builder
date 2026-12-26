@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import zipfile
+from io import BytesIO
 from pathlib import Path
 
 from .amxd import device_to_patcher
@@ -44,6 +47,34 @@ def device_fingerprint(device) -> str:
     return _fingerprint(device_to_patcher(device), assets)
 
 
+def _check_native_bundle(bundle: Path) -> None:
+    executable = bundle / "Contents/MacOS" / bundle.stem
+    if not executable.is_file() or not executable.stat().st_size:
+        raise FileNotFoundError(f"Native external executable missing: {executable}")
+    if os.name != "nt" and not (executable.stat().st_mode & 0o111):
+        raise ValueError(f"Native external is not executable: {executable}")
+    plist = bundle / "Contents/Info.plist"
+    if not plist.is_file() or not plist.stat().st_size:
+        raise FileNotFoundError(f"Native external metadata missing: {plist}")
+
+
+def _check_frozen_bundle(name: str, bundled: dict[str, bytes]) -> None:
+    """Max stores the executable and plist both separately and inside the ZIP."""
+    stem = Path(name).stem
+    if bundled.get(name) != b"\0" * 4:
+        raise ValueError(f"Invalid native external marker: {name}")
+    try:
+        with zipfile.ZipFile(BytesIO(bundled[f"{stem}/zipfile"])) as archive:
+            for part, member in (("executable", f"MacOS/{stem}"), ("plist", "Info.plist")):
+                expected = bundled[f"{stem}/{part}"]
+                entry = archive.getinfo(f"{name}/Contents/{member}")
+                if (not expected or entry.file_size != len(expected)
+                        or archive.read(entry) != expected):
+                    raise ValueError(f"Inconsistent native external {part}: {name}")
+    except (KeyError, zipfile.BadZipFile) as exc:
+        raise ValueError(f"Incomplete native external bundle: {name}") from exc
+
+
 def file_fingerprint(path) -> str:
     """Fingerprint an installed frozen or unfrozen device; missing assets fail."""
     path = Path(path)
@@ -57,12 +88,12 @@ def file_fingerprint(path) -> str:
         name = dependency.get("name")
         if name:
             dependency_path = path.parent / name
-            if not frozen and dependency.get("type") == "iLaX" and dependency_path.is_dir():
-                executable = dependency_path / "Contents/MacOS" / dependency_path.stem
-                if not executable.is_file():
-                    raise FileNotFoundError(f"Native external executable missing: {executable}")
-                # Max's collective marker is four zero bytes; source-addressed
-                # native dependencies carry their build manifest separately.
+            if dependency.get("type") == "iLaX" and name.endswith(".mxo"):
+                if frozen:
+                    _check_frozen_bundle(name, bundled)
+                else:
+                    _check_native_bundle(dependency_path)
+                # The build manifest fingerprints the native source separately.
                 assets[name] = b"\0" * 4
             else:
                 assets[name] = bundled[name] if frozen else dependency_path.read_bytes()

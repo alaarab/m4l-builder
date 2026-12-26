@@ -570,6 +570,26 @@ class TestConvolverControlledStage:
 
 
 class TestSidechainCompressorRecipe:
+    def test_main_and_sidechain_stereo_routes_survive_serialization(self, tmp_path):
+        from m4l_builder.importer import read_device
+
+        device = AudioEffect("Compressor", 300, 168)
+        stage = sidechain_compressor_recipe(device, "sc", [10, 10, 40, 40], [60, 10, 40, 40])
+        for i, ch in enumerate(("l", "r")):
+            device.connect(stage.port(f"audio_out_{ch}"), device.box("obj-plugout").inlet(i))
+            assert stage.port(f"sidechain_in_{ch}") == device.box(stage["sidechain"]).outlet(2 + i)
+        assert stage.port("audio_out") == stage.port("audio_out_l")
+        assert stage.port("sidechain_in") == stage.port("sidechain_in_l")
+        path = tmp_path / "Compressor.amxd"
+        device.build(path)
+        patcher = read_device(path).patcher
+        wires = {(tuple(line["patchline"]["source"]), tuple(line["patchline"]["destination"]))
+                 for line in patcher["lines"]}
+        for i, ch in enumerate(("l", "r")):
+            assert ((stage["sidechain"], i), (f"sc_comp_out_{ch}", 0)) in wires
+            assert ((stage["sidechain"], i + 2), (f"sc_comp_abs_{ch}", 0)) in wires
+            assert ((f"sc_comp_out_{ch}", 0), ("obj-plugout", i)) in wires
+
     def test_returns_expected_keys(self):
         device = AudioEffect("test", width=300, height=150)
         result = sidechain_compressor_recipe(

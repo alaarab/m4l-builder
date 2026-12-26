@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import json
 import math
 import os
@@ -36,6 +37,7 @@ import traceback
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -115,35 +117,44 @@ def run_build_script(script: str | os.PathLike, redirect: Redirect | None = None
 
     builds: list[ScriptBuild] = []
     original_build = Device.build
+    publish: Callable[[], int] | None = None
 
     def intercepted(self, output_path, *, validate=None, freeze=False):
+        nonlocal publish
         record = ScriptBuild(self, os.fspath(output_path))
         target = redirect(self, record.requested_path) if redirect else record.requested_path
-        if target is not None:
+        if isinstance(redirect, _SingleOutput):
+            record.bytes_written, publish = redirect.stage(self, validate, freeze)
+            record.written_path = target
+        elif target is not None:
             record.bytes_written = original_build(self, target, validate=validate,
                                                   freeze=freeze)
             record.written_path = str(target)
         builds.append(record)
         return record.bytes_written
 
+    device = None
     Device.build = intercepted  # type: ignore[method-assign]
     try:
         with _script_context(path), _silenced(quiet):
             namespace = runpy.run_path(str(path), run_name="__main__")
+            if not builds:
+                device = namespace.get("device")
+                if not isinstance(device, Device) and callable(namespace.get("build_device")):
+                    device = namespace["build_device"]()
     except SystemExit as exc:
         if exc.code not in (None, 0):
             raise ScriptError(f"{script}: exited with status {exc.code}") from exc
-        namespace = {}
     finally:
         Device.build = original_build  # type: ignore[method-assign]
 
     if builds:
+        if isinstance(redirect, _SingleOutput) and publish is not None:
+            redirect.check_count()
+            builds[0].bytes_written = publish()
         return builds
 
     # No build() call: fall back to the guidelines convention.
-    device = namespace.get("device")
-    if not isinstance(device, Device) and callable(namespace.get("build_device")):
-        device = namespace["build_device"]()
     if not isinstance(device, Device):
         raise ScriptError(
             f"{script}: built no device (call device.build(path), or define a "
@@ -163,23 +174,57 @@ def _user_library_target(device: Device, _requested: str | None) -> str:
     return device_output_path(device.name, device.device_type, create_dirs=False)
 
 
+class _SingleOutput:
+    """Snapshot a build call, but wait for the script to finish before installing."""
+
+    def __init__(self, out: str):
+        self.out = out
+        self.count = 0
+
+    def __call__(self, device: Device, requested: str | None) -> str:
+        self.count += 1
+        self.check_count()
+        return self.out
+
+    def check_count(self) -> None:
+        if self.count > 1:
+            raise ScriptError(
+                f"--out {self.out} names one file but the script builds more than one "
+                "device; pass a directory instead"
+            )
+
+    def stage(self, device: Device, validate, freeze: bool) -> tuple[int, Callable[[], int]]:
+        from .amxd import _publish_device, prepare_device_patcher
+        from .artifact_io import write_artifacts
+        from .constants import DEVICE_TYPE_CODES
+        from .container import build_amxd
+
+        if freeze:
+            data = device.to_bytes(validate=validate, freeze=True)
+
+            return len(data), partial(write_artifacts, self.out, data)
+
+        patcher = copy.deepcopy(prepare_device_patcher(device, validate=validate))
+        assets = [copy.copy(asset) for asset in device._build_assets()]
+        type_code = DEVICE_TYPE_CODES[device.device_type]
+
+        publish = partial(_publish_device, self.out, patcher, type_code, assets)
+        return len(build_amxd(patcher, type_code)), publish
+
+
 def _out_redirect(out: str) -> Redirect:
-    """--out FILE.amxd writes the single device there; any other --out is a
-    directory that keeps each build's own file name."""
+    """--out FILE.amxd accepts a single build; otherwise keep each file name."""
     out_path = Path(out)
-    files_written = 0
+    if out_path.suffix.lower() == ".amxd":
+        return _SingleOutput(out)
+
+    written: set[str] = set()
 
     def redirect(device: Device, requested: str | None) -> str:
-        nonlocal files_written
-        if out_path.suffix.lower() == ".amxd":
-            files_written += 1
-            if files_written > 1:
-                raise ScriptError(
-                    f"--out {out} names one file but the script builds more than one "
-                    f"device; pass a directory instead"
-                )
-            return str(out_path)
         name = Path(requested).name if requested else f"{device.name}.amxd"
+        if name.casefold() in written:
+            raise ScriptError(f"--out {out}: the script builds more than one {name}")
+        written.add(name.casefold())
         return str(out_path / name)
 
     return redirect
@@ -343,11 +388,15 @@ def _gen_sources(device: Device) -> Iterator[tuple[str, dict]]:
 
 def lint_device(device: Device) -> list:
     """Build validation + box lint + GenExpr lint, as ``ValidationIssue`` rows."""
-    from .amxd import WIRING_INTEGRITY_CODES, collect_build_issues
+    from .amxd import WIRING_INTEGRITY_CODES, _assert_sidecars_registered, collect_build_issues
     from .gen_lint import lint_genexpr
     from .validation import ValidationIssue
 
     issues = []
+    try:
+        _assert_sidecars_registered(device, device.boxes)
+    except ValueError as exc:
+        issues.append(ValidationIssue("missing-sidecar", str(exc), "error"))
     for issue in collect_build_issues(device):
         # A wiring-integrity rule blocks every default build, so report it as one.
         if issue.code in WIRING_INTEGRITY_CODES and issue.severity != "error":
@@ -596,7 +645,20 @@ def _cmd_import(args) -> int:
         print(f"m4l import: {clashes[0]} already exists (pass --force to overwrite)",
               file=sys.stderr)
         return 1
-    written = result.write(target)
+
+    def verify(staged: Path) -> None:
+        try:
+            diffs = check_import(result.source, staged)
+        except Exception as exc:
+            raise ScriptError(f"round-trip check failed: {type(exc).__name__}: {exc}") from exc
+        if diffs:
+            raise ScriptError("round-trip: the script does NOT rebuild an identical device:\n"
+                              + "\n".join(f"  - {diff}" for diff in diffs))
+
+    # A fresh import with missing dependencies still leaves a script to edit.
+    # Never replace existing work with a failed round trip.
+    preflight = args.force and not args.no_check
+    written = result.write(target, overwrite=args.force, verify=verify if preflight else None)
     print(f"created {target}")
     for path in written[1:]:
         print(f"        {path}  (support file)")
@@ -615,16 +677,8 @@ def _cmd_import(args) -> int:
         print(f"ignored support files pointing outside the device folder: "
               f"{', '.join(result.source.unsafe)}")
     if not args.no_check:
-        try:
-            diffs = check_import(result.source, target)
-        except Exception as exc:  # the generated script itself failed to run
-            print(f"round-trip check failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-            return 1
-        if diffs:
-            print("round-trip: the script does NOT rebuild an identical device:")
-            for diff in diffs:
-                print(f"  - {diff}")
-            return 1
+        if not preflight:
+            verify(target)
         print("round-trip: the script rebuilds an identical device (box IDs aside)")
     print(f"next:   m4l build {target}    (or: m4l watch {target})")
     return 0
@@ -700,7 +754,7 @@ def _finite_json(value):
 
 
 def _cmd_render(args) -> int:
-    from .render import check_finite, check_not_dry, render
+    from .render import check_finite, check_not_dry, check_output, render
 
     target = Path(args.target)
     source = _render_source(target, args.device)
@@ -727,7 +781,8 @@ def _cmd_render(args) -> int:
                   + (f", {clipped} sample(s) clipped to full scale)" if clipped else ")"))
     if args.check:
         sys.stdout.flush()
-        failed = [c for c in (dry, check_finite(result)) if c is not None and not c]
+        output = None if silent_in or args.allow_silence else check_output(result)
+        failed = [c for c in (dry, output, check_finite(result)) if c is not None and not c]
         for check in failed:
             print(f"m4l render: check failed: {check}", file=sys.stderr)
         return 1 if failed else 0
@@ -749,7 +804,7 @@ class _LiveReloader:
     def check(self) -> None:
         try:
             self.client.call("get_session_info")
-        except LiveUnavailable as exc:
+        except (LiveUnavailable, LiveCommandError) as exc:
             self._unreachable(exc)
         else:
             self.reachable = True
@@ -775,7 +830,7 @@ class _LiveReloader:
         for warning in result.warnings:
             print(f"           live: {warning}")
 
-    def _unreachable(self, exc: LiveUnavailable) -> None:
+    def _unreachable(self, exc: LiveUnavailable | LiveCommandError) -> None:
         if self.reachable is False:
             print("           live: still can't reach LiveMCP; built only")
         else:
@@ -799,9 +854,9 @@ def watch(script: str | os.PathLike, *, out: str | None = None, interval: float 
     last_mtime: float | None = None
     reloader = _LiveReloader(LiveClient(port=live_port)) if live else None
     print(f"watching {path} (Ctrl-C to stop)", flush=True)
-    if reloader:
-        reloader.check()
     try:
+        if reloader:
+            reloader.check()
         while True:
             try:
                 mtime: float | None = path.stat().st_mtime
@@ -926,7 +981,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--strict", action="store_true",
                    help="refuse approximate gen constructs instead of noting them")
     p.add_argument("--check", action="store_true",
-                   help="exit 1 if the output is a dry copy of the input or has NaN/Inf")
+                   help="exit 1 for dry, unexpectedly silent or non-finite output")
+    p.add_argument("--allow-silence", action="store_true",
+                   help="allow intentional muting during --check")
     p.add_argument("--json", action="store_true", help="print the summary as JSON")
     p.set_defaults(func=_cmd_render)
     return parser

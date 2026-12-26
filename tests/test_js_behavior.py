@@ -9,6 +9,7 @@ import os
 
 import pytest
 
+from m4l_builder.engines import ui_kit
 from m4l_builder.engines.curve_editor import curve_editor_js
 from m4l_builder.engines.envelope_editor import envelope_editor_js
 from m4l_builder.engines.eq_curve import eq_curve_js
@@ -36,6 +37,47 @@ def _non_chip(outlets):
     # parity), not a param echo — exclude them from no-echo assertions.
     return [o for o in outlets
             if not (len(o) > 1 and str(o[1]).startswith("chip_"))]
+
+
+class TestControlText:
+    LABEL = 'Drive "A"\nLeft\\Right'
+
+    @pytest.mark.parametrize("make", [ui_kit.custom_knob_js, ui_kit.custom_slider_js,
+                                      ui_kit.custom_stepper_js, ui_kit.custom_readout_js])
+    def test_labels_and_units_are_literal_text(self, make):
+        unit = 'dB "peak"\\'
+        result = run_jsui(make(label=self.LABEL, unit=unit), "dump({label: LABEL, unit: UNIT});")
+        assert result.state == {"label": self.LABEL, "unit": unit}
+
+    @pytest.mark.parametrize("make,argument,variable", [
+        (ui_kit.custom_cycle_js, "options", "ITEMS"),
+        (ui_kit.custom_glyph_selector_js, "glyphs", "GLYPHS"),
+        (ui_kit.custom_segment_js, "options", "OPTS"),
+    ])
+    def test_selector_text_survives_script_loading(self, make, argument, variable):
+        choices = ['"first"', "two\nlines", "a\\b"]
+        js = make(label=self.LABEL, **{argument: choices})
+        result = run_jsui(js, f"dump({{label: LABEL, choices: {variable}}});")
+        assert result.state == {"label": self.LABEL, "choices": choices}
+
+
+class TestStepperGestures:
+    def test_fine_buttons_scrub_and_wheel_use_the_fine_grid(self):
+        js = ui_kit.custom_stepper_js(initial=5, vmax=10, step=1, fine_step=0.1, decimals=1)
+        result = run_jsui(js, """
+            onpointerdown({x: 95, y: 15, shiftKey: true});
+            onpointerup({});
+            onclick(5, 15, 1, 0, 1);
+            onpointerdown({x: 50, y: 15});
+            onpointermove({buttons: 1, y: 5, shiftKey: true});
+            onpointerup({});
+            onwheel({deltaY: 1, shiftKey: true});
+            onpointerdown({x: 95, y: 15});
+            onpointerup({});
+            dump({dragging: dragging, hot: hot});
+        """, size=(100, 30))
+        assert [value for _, value in result.outlets] == pytest.approx([5.1, 5, 5.1, 5.2, 6])
+        assert result.state == {"dragging": False, "hot": 0}
 
 
 class TestEqCurveNoteNames:
@@ -2570,6 +2612,22 @@ class TestStepBarsGestures:
         assert abs(result.state["during_v"] - 0.6) < 0.02, "mid-drag restore ignored"
         assert result.state["during_n"] == 8
         assert result.state["after_n"] == 4, "after release it applies"
+
+    @pytest.mark.parametrize("update", ["set_steps(4)", "set_all(4, 0, 0, 0, 0)"])
+    def test_latest_count_applies_on_release_without_an_echo(self, update):
+        result = run_jsui(step_bars_js(), f"""
+            set_playhead(7);
+            onclick(bar_center_x(1), to_px_y(0.6), 1, 0, 0, 0, 0, 0);
+            set_steps(6);
+            {update};
+            ondrag(bar_center_x(2), to_px_y(0.8), 1, 0, 0, 0, 0, 0);
+            var during = num_steps;
+            ondrag(0, 0, 0, 0, 0, 0, 0, 0);
+            dump({{during: during, after: num_steps, playhead: playhead, first: values[1]}});
+        """, size=self.SIZE)
+        assert result.state == {"during": 8, "after": 4, "playhead": -1,
+                                "first": pytest.approx(0.6)}
+        assert [len(v) for v in _values_emissions(result.outlets)] == [8, 4]
 
     def test_out_of_range_clicks_and_playhead_clamp(self):
         result = run_jsui(step_bars_js(), """

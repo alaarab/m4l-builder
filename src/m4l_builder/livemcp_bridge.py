@@ -379,7 +379,7 @@ function bridge_request_json(payloadText) {
         response = handleRequest(request);
     } catch (err) {
         response = errorEnvelope(
-            request && request.id ? request.id : null,
+            request && request.id !== undefined ? request.id : null,
             err.code || "max/bridge-runtime-failure",
             err.message,
             err.details || {}
@@ -402,7 +402,7 @@ function initializeBridge() {
 function handleRequest(request) {
     var command = String(request.command || "");
     var params = request.params || {};
-    var requestId = request.id || null;
+    var requestId = request.id === undefined ? null : request.id;
 
     initializeBridge();
 
@@ -1375,6 +1375,7 @@ const BRIDGE_COMMANDS = __BRIDGE_COMMANDS__;
 
 let server = null;
 const pending = new Map();
+let nextRuntimeId = 0;
 
 function success(id, result) {
   return {
@@ -1427,7 +1428,8 @@ function validateRequest(payload) {
 
 async function forwardToRuntime(payload, socket) {
   const requestId = payload.id;
-  const pendingKey = String(requestId);
+  // Client IDs are local to each socket and may be reused after a timeout.
+  const pendingKey = String(++nextRuntimeId);
   const timeout = setTimeout(() => {
     const pendingItem = pending.get(pendingKey);
     if (!pendingItem) {
@@ -1451,11 +1453,18 @@ async function forwardToRuntime(payload, socket) {
     requestId,
   });
 
-  maxApi.outlet("bridge_request_json", JSON.stringify({
-    id: requestId,
-    command: payload.type,
-    params: payload.params || {},
-  }));
+  try {
+    await maxApi.outlet("bridge_request_json", JSON.stringify({
+      id: pendingKey,
+      command: payload.type,
+      params: payload.params || {},
+    }));
+  } catch (err) {
+    if (pending.delete(pendingKey)) {
+      clearTimeout(timeout);
+      throw err;
+    }
+  }
 }
 
 async function handleSocketMessage(line, socket) {

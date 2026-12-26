@@ -80,3 +80,17 @@ class TestAddPresetButtons:
         initial_lines = len(device.lines)
         add_preset_buttons(device, x=10, y=10)
         assert len(device.lines) > initial_lines
+
+
+def test_both_preset_helpers_serialize_with_default_validation():
+    import json
+
+    device = AudioEffect("Presets", 300, 120)
+    device.add_dsp(*preset_manager("slots"))
+    add_preset_buttons(device, 10, 10)
+    patcher = json.loads(device.to_bytes()[32:].rstrip(b"\0"))["patcher"]
+    presets = [item["box"] for item in patcher["boxes"] if item["box"].get("text") == "preset"]
+    assert len(presets) == 2
+    for box in presets:
+        assert box["numoutlets"] == 5
+        assert box["outlettype"] == ["preset", "int", "preset", "int", ""]
