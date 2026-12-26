@@ -56,7 +56,7 @@ def hoist_declarations(code: str) -> str:
     Aurora, Mono Maker and Snap all shipped silent (output meter 0.0) from exactly
     this; a mid-code ``Param`` kills it the same way (the Dynamic-EQ A/B case in
     gen_lint). This moves every **depth-0** ``History``/``Delay``/``Data``/
-    ``Param``/``Buffer``/``Const`` line to just before the first depth-0
+    ``Param``/``Buffer``/``Const`` declaration to just before the first depth-0
     statement — the single central pass that replaced ~10 per-device ``_hoist``
     copies (which were NOT depth-aware and would wrongly globalize in-function
     state).
@@ -65,39 +65,44 @@ def hoist_declarations(code: str) -> str:
     first statement), so correct codeboxes are byte-identical; never touches decls
     inside function bodies (brace depth > 0).
     """
-    lines = code.split("\n")
-    depth = 0
-    seen_stmt = False
-    violation = False
-    for ln in lines:
-        s = ln.strip()
-        if depth == 0:
-            if s.startswith(_STATE_DECL):
-                if seen_stmt:
-                    violation = True
-                    break
-            elif _is_stmt(s):
-                seen_stmt = True
-        depth += ln.count("{") - ln.count("}")
-    if not violation:
+    # Mask non-code without changing offsets into the original source.
+    body = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', lambda m: " " * len(m[0]),
+                  code, flags=re.S)
+    first: int | None = None
+    start = depth = 0
+    moves: list[tuple[int, int]] = []
+    for token in re.finditer(r"[{};]", body):
+        end = token.end()
+        if token[0] == "{":
+            if depth == 0 and first is None:
+                header = body[start:end].lstrip()
+                if not _FUNC_DEF.match(header) or re.match(r"(if|for|while)\b", header):
+                    first = end - len(header)
+            depth += 1
+        elif token[0] == "}":
+            depth -= 1
+            if depth == 0:
+                start = end
+        elif depth == 0:
+            statement = body[start:end].lstrip()
+            offset = end - len(statement)
+            if re.fullmatch(r"(History|Delay|Data|Param|Buffer|Const)\s+\w+\s*"
+                            r"(?:\(.*\)|=[^;]+)?\s*;", statement, re.S):
+                if first is not None:
+                    moves.append((offset, end))
+            elif first is None and statement != ";":
+                first = offset
+            start = end
+    if not moves or first is None:
         return code
-    hoist: list[str] = []
-    keep: list[str] = []
-    first_stmt: int | None = None
-    depth = 0
-    for ln in lines:
-        s = ln.strip()
-        if depth == 0 and s.startswith(_STATE_DECL):
-            hoist.append(ln)
-            depth += ln.count("{") - ln.count("}")
-            continue
-        if depth == 0 and first_stmt is None and _is_stmt(s):
-            first_stmt = len(keep)
-        keep.append(ln)
-        depth += ln.count("{") - ln.count("}")
-    if first_stmt is None:
-        first_stmt = len(keep)
-    return "\n".join(keep[:first_stmt] + hoist + keep[first_stmt:])
+    declarations = "".join(code[a:b] + "\n" for a, b in moves)
+    pieces = [code[:first], declarations]
+    cursor = first
+    for a, b in moves:
+        pieces.append(code[cursor:a])
+        cursor = b
+    pieces.append(code[cursor:])
+    return "".join(pieces)
 
 
 def gendsp_support_name(stem: str, code: str, *, hash_len: int = 8) -> str:

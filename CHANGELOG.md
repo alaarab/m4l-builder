@@ -45,6 +45,30 @@
   range like gen's. Unknown names, unparseable expressions and arithmetic
   errors (a division by zero) now raise `UnsupportedKernel` naming the sample,
   instead of a raw Python exception.
+- `m4l watch --live` checks each slot again before a swap, so a plug-in or
+  another device that took the slot is left alone. Adjacent copies that an
+  older LiveMCP can't tell apart keep their settings, and an interrupted
+  restore resumes on the next save.
+- An install interrupted halfway is undone by the next build in that folder,
+  and simultaneous builds no longer mix files.
+- `--out File.amxd` replaces the file only after the script finished with one
+  device. `--out folder/` refuses two devices with the same file name.
+  `lint`, `preview` and `render` no longer write native instruments.
+- A default jsui/v8ui script name gets a content hash when another device in
+  the folder uses that name for different code.
+- `Device.from_amxd` keeps support files, latency and MPE, and reads frozen
+  devices. `m4l import` keeps frozen native instruments whole, and a failed
+  `--force` import leaves the existing project as it was.
+- Damaged frozen devices raise an error instead of hanging.
+- `gen_codebox` runs its code in Max; it used to pass audio through dry.
+- `compressor` applies the ratio you wire in (4 means 4:1) and defaults to a
+  -20 dB threshold. `sidechain_compressor_recipe` now routes audio; its
+  `sidechain_in` port is the sidechain input, with left and right ports added.
+- Rendering reports a disconnected `plugout~` or an unassigned codebox
+  output. `m4l render --check` and `audit()` fail on unexpected silence;
+  pass `--allow-silence` or `allow_silence=True` for an intended mute.
+- Custom controls accept quotes and line breaks in labels, Shift steps use
+  the fine step, and step count changes made while painting are kept.
 
 ## [0.8.0] — 2026-11-26
 

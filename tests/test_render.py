@@ -7,12 +7,13 @@ the input with plain arithmetic, never by the renderer under test.
 
 import math
 import struct
+import tracemalloc
 from pathlib import Path
 
 import pytest
 
 from m4l_builder import AudioEffect
-from m4l_builder.cli import run_build_script
+from m4l_builder.cli import main, run_build_script
 from m4l_builder.dsp import gen_codebox
 from m4l_builder.gen_snippets import ms_width_equal_power
 from m4l_builder.render import (
@@ -101,6 +102,27 @@ def test_audit_catches_a_broken_device(device, failing):
     assert {check.name for check in report.failures} == failing, str(report)
 
 
+def test_disconnected_output_cannot_pass_an_audit(tmp_path):
+    device = AudioEffect("Disconnected", 100, 100)
+    with pytest.raises(RenderError, match="plugout~ is disconnected"):
+        audit(device, seconds=0.01)
+    path = tmp_path / "Disconnected.amxd"
+    device.build(str(path))
+    assert main(["render", str(path), "--seconds", "0.01", "--check"]) == 1
+
+
+def test_muting_requires_an_explicit_opt_out(tmp_path):
+    device = _with_box(lambda d: d.add_newobj("mute", "*~ 0."))
+    report = audit(device, seconds=0.01)
+    assert [check.name for check in report.failures] == ["output (engaged)"]
+    assert audit(device, seconds=0.01, allow_silence=True)
+    path = tmp_path / "Mute.amxd"
+    device.build(str(path))
+    args = ["render", str(path), "--seconds", "0.01", "--check"]
+    assert main(args) == 1
+    assert main([*args, "--allow-silence"]) == 0
+
+
 def test_unwired_parameter_is_reported():
     result = render(_gen_device(bind=False), "noise", params={"Width": 1.0}, seconds=0.02)
     assert not check_not_dry(result)
@@ -147,7 +169,9 @@ def _with_box(add) -> AudioEffect:
     (lambda d: d.add_newobj("smooth", "slide~ 10 10", numinlets=3, numoutlets=1,
                             outlettype=["signal"]),
      r"box 'smooth' \[slide~ 10 10\]: not an object the renderer can run"),
-    (lambda d: d.add_dsp(*gen_codebox("flat", "out1 = in1 * 0.5;")) or "flat_gen",
+    (lambda d: d.add_box({"box": {"id": "flat_gen", "maxclass": "newobj", "text": "gen~",
+                                  "numinlets": 1, "numoutlets": 1, "outlettype": ["signal"],
+                                  "code": "out1 = in1 * 0.5;"}}),
      r"box 'flat_gen' \[gen~\]: has a flat `code` attribute.*passes the audio through dry"),
     (lambda d: d.embed_gendsp("tbl", 'Buffer b("tbl");\nout1 = in1 * peek(b, 0);', 1, 1,
                               [0, 0, 80, 20]),
@@ -173,6 +197,31 @@ def test_a_wired_cold_inlet_on_a_bare_pack_is_refused():
     device.add_line("vca", 0, "obj-plugout", 0)
     with pytest.raises(RenderError, match=r"box 'pk' \[pack\]: control inlet 1 is wired"):
         render(device, "noise", seconds=0.01)
+
+
+def test_peak_memory_does_not_retain_each_arithmetic_signal():
+    device = AudioEffect("Chain", 100, 100)
+    previous = "obj-plugin"
+    for index in range(20):
+        stage = f"gain{index}"
+        device.add_newobj(stage, "*~ 0.5")
+        device.add_line(previous, 0, stage, 0)
+        previous = stage
+    device.add_line(previous, 0, "obj-plugout", 0)
+    device.add_line(previous, 0, "obj-plugout", 1)
+    n = 8192
+    signal = [[1.0] * n]
+    tracemalloc.start()
+    try:
+        result = render(device, signal)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    # Allow eight float-list buffers and graph overhead, well below twenty stages.
+    assert peak < 8 * 36 * n + 128_000
+    assert result.output[0] == result.output[1] == [2.0 ** -20] * n
+    result.output[0][0] = 0.0
+    assert result.output[1][0] == 2.0 ** -20
 
 
 def test_feedback_without_a_delay_is_refused():
@@ -254,3 +303,21 @@ def test_summary_levels_and_bands_of_a_full_scale_sine():
     assert row["bands_db"]["500-2k Hz"] == pytest.approx(-3.01, abs=0.05)
     others = [v for name, v in row["bands_db"].items() if name != "500-2k Hz"]
     assert max(others) < -40.0
+
+
+def test_gen_codebox_processes_audio_after_serialization(tmp_path):
+    device = _with_box(lambda d: d.add_dsp(*gen_codebox("half", "out1 = in1 * 0.5;")) or "half_gen")
+    path = tmp_path / "Half.amxd"
+    device.build(path)
+    result = render(path, [[0.5, -0.25]])
+    assert result.output == [[0.25, -0.125], [0.25, -0.125]]
+
+
+@pytest.mark.parametrize(("code", "missing"), [
+    ("out1 = in1; // out2 = in2;", "out2"),
+    ("out2 = in2;", "out1"),
+])
+def test_render_rejects_connected_but_unassigned_outputs(code, missing):
+    device = _gen_device(code, bind=False, lint=False)
+    with pytest.raises(RenderError, match=rf"box 'core'.*{missing}.*never assigned"):
+        render(device, "noise", seconds=0.01)

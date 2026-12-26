@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..gen_patcher import embed_gendsp
 from ..objects import newobj, patchline
 
 
@@ -94,21 +95,11 @@ def gen_codebox(id_prefix: str, gen_code: str, numinlets: int = 1,
                 numoutlets: int = 1, outlettype: list | None = None) -> tuple:
     """Create a gen~ object with embedded codebox code.
 
-    gen~ is Max's DSP codegen environment. The gen_code string is stored
-    as a "code" attribute on the box, letting you write inline DSP
-    without a separate .gendsp file.
+    Max runs the codebox in the embedded Gen patcher. The outer code
+    attribute remains available to callers that inspect the original source.
 
     Wire audio into {prefix}_gen inlet 0.
     Output from {prefix}_gen outlets 0..N.
-
-    PITFALL (verified live in Live 12, 2026-06): a gen~ codebox that DEFINES a
-    user function — any ``name(args) { ... return ... }`` — fails to compile and
-    the object outputs pure SILENCE (no console error surfaces in the M4L run).
-    This held even for a single trivial single-return function. Inline the math
-    instead (branch on a constant into a pre-initialized variable); see the
-    Heat flagship kernel for the 7-character shaper inlined this way. Symptom to
-    watch for: device passes audio with a bare/passthrough kernel but silences
-    the moment a function definition is added.
     """
     if numoutlets < 1:
         raise ValueError(
@@ -118,9 +109,9 @@ def gen_codebox(id_prefix: str, gen_code: str, numinlets: int = 1,
         raise ValueError(f"gen_codebox numinlets must be >= 0, got {numinlets}")
     if outlettype is None:
         outlettype = ["signal"] * numoutlets
-    box = newobj(f"{id_prefix}_gen", "gen~",
-                 numinlets=numinlets, numoutlets=numoutlets,
-                 outlettype=outlettype,
-                 patching_rect=[30, 30, 120, 20])
+    box = embed_gendsp(gen_code, numinlets, numoutlets, box_id=f"{id_prefix}_gen",
+                       patching_rect=[30, 30, 120, 20], lint=False)
+    box["box"]["numinlets"] = numinlets
+    box["box"]["outlettype"] = outlettype
     box["box"]["code"] = gen_code
     return ([box], [])

@@ -105,3 +105,107 @@ def test_failed_commit_restores_old_assets_and_removes_new_ones(tmp_path, monkey
     with pytest.raises(OSError, match="replacement failed"):
         device.build(str(dest))
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == original
+
+
+def test_interrupted_install_recovers_before_the_next_publication(tmp_path):
+    import subprocess
+    import sys
+
+    from m4l_builder.artifact_io import write_artifacts
+
+    target = tmp_path / "device.amxd"
+    write_artifacts(target, b"old", assets=[Asset("shared.js", b"original")])
+    crash = """
+import os, sys
+from pathlib import Path
+from m4l_builder.artifact_io import write_artifacts
+from m4l_builder.assets import Asset
+
+target = Path(sys.argv[1])
+replace = os.replace
+def interrupt(src, dest):
+    if dest == target:
+        os._exit(17)
+    replace(src, dest)
+os.replace = interrupt
+write_artifacts(target, b"new", assets=[Asset("shared.js", b"changed"), Asset("extra", b"")])
+"""
+    result = subprocess.run([sys.executable, "-c", crash, str(target)], timeout=10)
+    assert result.returncode == 17
+    assert (tmp_path / "shared.js").read_bytes() == b"changed"
+    write_artifacts(tmp_path / "next.amxd", b"next")
+    assert target.read_bytes() == b"old"
+    assert (tmp_path / "shared.js").read_bytes() == b"original"
+    assert not (tmp_path / "extra").exists()
+    assert not list(tmp_path.glob(".m4l-build-*"))
+
+
+def test_overlapping_installations_do_not_mix_sidecars(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from m4l_builder.artifact_io import write_artifacts
+
+    target = tmp_path / "device.amxd"
+    first_ready, second_started, second_done = Event(), Event(), Event()
+    replace = os.replace
+
+    def pause_first(src, dest):
+        if dest == target and src.read_bytes() == b"first":
+            first_ready.set()
+            assert second_started.wait(3)
+            second_done.wait(0.2)  # a competing writer can only finish without the lock
+        replace(src, dest)
+
+    def publish(data):
+        if data == b"second":
+            second_started.set()
+        write_artifacts(target, data, assets=[Asset("shared.js", data)])
+        if data == b"second":
+            second_done.set()
+
+    monkeypatch.setattr(os, "replace", pause_first)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(publish, b"first")
+        assert first_ready.wait(3)
+        second = pool.submit(publish, b"second")
+        first.result(timeout=5)
+        second.result(timeout=5)
+    assert target.read_bytes() == (tmp_path / "shared.js").read_bytes() == b"second"
+
+
+@pytest.mark.parametrize("add", ["add_jsui", "add_v8ui"])
+def test_generated_scripts_do_not_overwrite_another_device(tmp_path, add):
+    from m4l_builder.importer import read_device
+
+    for name in ("One", "Two"):
+        device = AudioEffect(name, 200, 120)
+        getattr(device, add)("display", [0, 0, 80, 80], js_code=JS + "// " + name)
+        device.build(tmp_path / f"{name}.amxd")
+    for name in ("One", "Two"):
+        source = read_device(tmp_path / f"{name}.amxd")
+        filename = source.patcher["boxes"][-1]["box"]["filename"]
+        assert source.assets == {filename: (JS + "// " + name).encode()}
+    assert filename.startswith("display_")
+
+
+def test_editing_a_devices_own_script_keeps_its_name(tmp_path):
+    for version in ("first", "second"):
+        device = AudioEffect("One", 200, 120)
+        device.add_jsui("display", [0, 0, 80, 80], js_code=JS + "// " + version)
+        device.build(tmp_path / "One.amxd")
+    assert {p.name for p in tmp_path.iterdir()} == {"One.amxd", "display.js"}
+    assert (tmp_path / "display.js").read_text().endswith("// second")
+
+
+def test_a_volume_without_locks_can_still_be_built_to(tmp_path, monkeypatch):
+    import errno
+
+    fcntl = pytest.importorskip("fcntl")
+
+    def unsupported(*_):
+        raise OSError(errno.ENOTSUP, "locks not supported")
+
+    monkeypatch.setattr(fcntl, "flock", unsupported)
+    AudioEffect("One", 200, 120).build(tmp_path / "One.amxd")
+    assert [p.name for p in tmp_path.iterdir()] == ["One.amxd"]

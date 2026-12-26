@@ -507,7 +507,8 @@ class GenKernel:
         self.nodes = self._parse_block(body, 0, top=True)
         if _has_return(self.nodes):
             raise UnsupportedKernel("'return' outside a function definition")
-        self.num_outs = self._count_outs(self.nodes)
+        self.assigned_outputs = self._assigned_outputs(self.nodes)
+        self.num_outs = max(self.assigned_outputs, default=0)
 
     @staticmethod
     def _refuse_unsupported(body: str) -> None:
@@ -680,8 +681,8 @@ class GenKernel:
             break
         return ("if", branches, else_nodes), pos
 
-    def _count_outs(self, nodes) -> int:
-        num = 0
+    def _assigned_outputs(self, nodes) -> set[int]:
+        outputs: set[int] = set()
         for node in nodes:
             if node[0] in ("write", "call"):
                 continue
@@ -690,13 +691,13 @@ class GenKernel:
                 for target in targets:
                     m = re.fullmatch(r"out(\d+)", target)
                     if m:
-                        num = max(num, int(m.group(1)))
+                        outputs.add(int(m.group(1)))
             else:  # if-node
                 for _, block in node[1]:
-                    num = max(num, self._count_outs(block))
+                    outputs.update(self._assigned_outputs(block))
                 if node[2]:
-                    num = max(num, self._count_outs(node[2]))
-        return num
+                    outputs.update(self._assigned_outputs(node[2]))
+        return outputs
 
     @staticmethod
     def _exec_nodes(nodes, ns) -> None:

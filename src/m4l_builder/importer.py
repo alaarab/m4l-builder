@@ -26,6 +26,7 @@ import math
 import re
 import runpy
 import struct
+import tempfile
 import textwrap
 import warnings
 from collections import Counter
@@ -35,6 +36,8 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from . import objects, theme, ui
+from .artifact_io import write_artifacts
+from .assets import Asset
 from .constants import DEVICE_TYPE_CODES
 from .device import Device
 from .dsp import stereo_io
@@ -95,6 +98,24 @@ class SourceDevice:
     unsafe: list[str] = field(default_factory=list)
 
     @property
+    def asset_types(self) -> dict[str, str]:
+        types = {dep["name"]: dep.get("type") or "TEXT"
+                 for dep in self.patcher.get("dependency_cache", [])
+                 if isinstance(dep, dict) and isinstance(dep.get("name"), str)}
+        for name in self.unlisted:
+            types.setdefault(name, footer_type_for(name))
+        return types
+
+    @property
+    def native_members(self) -> set[str]:
+        """Max stores these files inside the collective, outside the patcher's cache."""
+        if not self.frozen:
+            return set()
+        return {f"{name[:-4]}/{part}" for name, kind in self.asset_types.items()
+                if kind == "iLaX" and name.endswith(".mxo") and self.assets.get(name) == bytes(4)
+                for part in ("zipfile", "executable", "plist")}
+
+    @property
     def auto_width(self) -> bool:
         """Max saved no width (``devicewidth`` 0): Live sizes it to its content."""
         return _device_width(self.patcher) is None
@@ -153,17 +174,32 @@ def read_device(path: str | Path) -> SourceDevice:
     A frozen device carries its dependencies inside; an unfrozen one finds them
     next to the ``.amxd``. Dependencies found in neither place are ``missing``.
     """
+    return _read_device(path)
+
+
+def _sidecar(directory: Path, name: str) -> Path | None:
+    """Keep both listed dependencies and implicit Gen lookups inside the device folder."""
+    candidate = directory / name
+    if not _safe_name(name) or not candidate.resolve().is_relative_to(directory.resolve()):
+        return None
+    return candidate
+
+
+def _read_device(path: str | Path, *, editing: bool = False) -> SourceDevice:
     path = Path(path)
     try:
         type_code, payload, frozen = _read_amxd(str(path))
-    except Exception as exc:
+    except (OSError, ValueError, struct.error) as exc:
+        if editing and isinstance(exc, OSError):
+            raise
         raise ValueError(f"{path}: not a readable .amxd ({exc})") from exc
-    if type_code not in _TYPE_BY_CODE:
+    # Device.from_amxd historically treats unknown codes as audio effects.
+    if type_code not in _TYPE_BY_CODE and not editing:
         raise ValueError(f"{path}: unknown device type code {type_code!r}")
     assets: dict[str, bytes] = {}
     try:
         if frozen:
-            contents = extract_frozen_amxd(path.read_bytes())
+            contents = extract_frozen_amxd(payload)
             names = list(contents)
             if not names:
                 raise ValueError("frozen device has no patcher")
@@ -172,7 +208,7 @@ def read_device(path: str | Path) -> SourceDevice:
         else:
             top = _patcher_dict_from_payload(payload)
     except (ValueError, struct.error) as exc:
-        raise ValueError(f"{path}: patcher JSON could not be read ({exc})") from exc
+        raise ValueError(f"{path}: malformed patcher JSON ({exc})") from exc
     patcher = top.get("patcher") if isinstance(top, dict) else None
     if not isinstance(patcher, dict):
         raise ValueError(f"{path}: no patcher in the device")
@@ -185,18 +221,22 @@ def read_device(path: str | Path) -> SourceDevice:
     for name in listed:
         if name in assets or name in unsafe:
             continue
-        if not _safe_name(name):
+        sidecar = _sidecar(path.parent, name)
+        if sidecar is None:
             unsafe.append(name)
-            continue
-        sidecar = path.parent / name
-        if sidecar.is_file():
+        elif sidecar.is_file():
             assets[name] = sidecar.read_bytes()
         else:
             missing.append(name)
     unlisted = [name for name in assets if name not in listed]
-    return SourceDevice(path=path, name=path.stem, device_type=_TYPE_BY_CODE[type_code],
-                        patcher=patcher, assets=assets, missing=missing, frozen=frozen,
-                        unlisted=unlisted, unsafe=unsafe)
+    source = SourceDevice(path=path, name=path.stem,
+                          device_type=_TYPE_BY_CODE.get(type_code, "audio_effect"),
+                          patcher=patcher, assets=assets, missing=missing, frozen=frozen,
+                          unlisted=unlisted, unsafe=unsafe)
+    absent = source.native_members.difference(assets)
+    if absent:
+        raise ValueError("Incomplete frozen external: " + ", ".join(sorted(absent)))
+    return source
 
 
 def _dependency_names(patcher: dict) -> list[str]:
@@ -1171,7 +1211,8 @@ class ImportedDevice:
     box_count: int
     line_count: int
 
-    def write(self, script_path: str | Path) -> list[Path]:
+    def write(self, script_path: str | Path, *, overwrite: bool = True,
+              verify: Callable[[Path], None] | None = None) -> list[Path]:
         """Write the script and its support files; returns every path written."""
         script_path = Path(script_path)
         folder = script_path.parent.resolve()
@@ -1179,14 +1220,17 @@ class ImportedDevice:
         for name, target in targets.items():
             if not _safe_name(name) or not target.resolve().is_relative_to(folder):
                 raise ValueError(f"support file would land outside {script_path.parent}: {name}")
-        script_path.parent.mkdir(parents=True, exist_ok=True)
-        script_path.write_text(self.script, encoding="utf-8")
-        written = [script_path]
-        for name, target in targets.items():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(self.files[name])
-            written.append(target)
-        return written
+        # Compare as a case-insensitive volume would, or one file replaces another.
+        taken: set[str] = set()
+        for target in (script_path, *targets.values()):
+            key = str(target.resolve()).casefold()
+            if key in taken:
+                raise ValueError(f"duplicate output path: {target}")
+            taken.add(key)
+        assets = [Asset(name, content) for name, content in self.files.items()]
+        write_artifacts(script_path, self.script.encode("utf-8"), assets=assets,
+                        verify=verify, overwrite=overwrite)
+        return [script_path, *targets.values()]
 
 
 def _named_themes() -> dict[str, Any]:
@@ -1319,10 +1363,8 @@ def _asset_code(source: SourceDevice, consumed: set[str]) -> tuple[list[str], di
     code: list[str] = []
     files: dict[str, bytes] = {}
     helpers: set[str] = set()
-    types = {dep.get("name"): dep.get("type", "TEXT")
-             for dep in source.patcher.get("dependency_cache", []) if isinstance(dep, dict)}
-    for name in source.unlisted:
-        types.setdefault(name, footer_type_for(name))
+    types = source.asset_types
+    native_members = source.native_members
     missing = []
     for name in _dependency_names(source.patcher) + source.unlisted:
         if name in consumed:
@@ -1349,8 +1391,8 @@ def _asset_code(source: SourceDevice, consumed: set[str]) -> tuple[list[str], di
         kwargs: dict[str, Any] = {}
         if asset_type != "TEXT":
             kwargs["asset_type"] = asset_type
-        if name.endswith(".js"):
-            kwargs["category"] = "js"
+        if name.endswith(".js") or name in native_members:
+            kwargs["category"] = "frozen" if name in native_members else "js"
             code.append(_render_call("device.register_asset", [name, loader], kwargs))
         else:
             if "asset_type" in kwargs:
@@ -1505,8 +1547,9 @@ def _assemble(source: SourceDevice, script_name: str, class_name: str,
         "",
         "",
         'if __name__ == "__main__":',
-        f"    path = device_output_path(NAME, {_py(source.device_type)})",
-        "    build_device().build(path)",
+        f"    path = device_output_path(NAME, {_py(source.device_type)}, create_dirs=False)",
+        "    build_device().build(path, freeze=True)" if source.native_members
+        else "    build_device().build(path)",
         '    print("wrote", path)',
     ]
     return "\n".join(out) + "\n"
@@ -1638,22 +1681,48 @@ def patcher_differences(source: dict, rebuilt: dict, *,
 
 def check_import(source: SourceDevice, script_path: str | Path) -> list[str]:
     """Run the written script and list how its device differs from ``source``."""
-    from .amxd import device_to_patcher
+    from .amxd import prepare_device_patcher
+
+    if source.native_members:
+        # Only the script's actual build call determines whether the bundle is frozen.
+        from .cli import _out_redirect, run_build_script
+
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "rebuilt.amxd"
+            try:
+                run_build_script(script_path, _out_redirect(str(target)), quiet=True)
+                rebuilt = read_device(target)
+            except ValueError as exc:
+                return [f"could not rebuild frozen external: {exc}"]
+        if not rebuilt.frozen:
+            return ["native external must be rebuilt as a frozen device"]
+        diffs = patcher_differences(source.patcher, rebuilt.patcher,
+                                    extra_dependencies=set(source.unlisted))
+        if rebuilt.device_type != source.device_type:
+            diffs.append(f"device type: {source.device_type} != {rebuilt.device_type}")
+        for name, original in source.assets.items():
+            if rebuilt.assets.get(name) != original:
+                diffs.append(f"support file differs: {name}")
+        return diffs
 
     device = rebuild_from_script(script_path)
+    try:
+        rebuilt = prepare_device_patcher(device)["patcher"]
+    except ValueError as exc:
+        return [f"cannot build the imported device: {exc}"]
     diffs = []
     if device.device_type != source.device_type:
         diffs.append(f"device type: {source.device_type} != {device.device_type}")
-    diffs += patcher_differences(source.patcher, device_to_patcher(device)["patcher"],
+    diffs += patcher_differences(source.patcher, rebuilt,
                                  extra_dependencies=set(source.unlisted))
     rebuilt_assets = {}
     for asset in device.assets():
         content = asset.content
         rebuilt_assets[asset.filename] = (content if isinstance(content, bytes)
                                           else content.encode(asset.encoding))
-    for name, content in source.assets.items():
+    for name, original in source.assets.items():
         if name not in rebuilt_assets:
             diffs.append(f"support file not rebuilt: {name}")
-        elif rebuilt_assets[name] != content:
+        elif rebuilt_assets[name] != original:
             diffs.append(f"support file differs: {name}")
     return diffs

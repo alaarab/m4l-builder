@@ -190,16 +190,24 @@ def extract_frozen_amxd(data: bytes) -> dict[str, bytes]:
     mx = data.find(b"mx@c")
     if mx < 0:
         raise ValueError("not a frozen .amxd: no mx@c block (no bundled assets)")
+    if mx + 16 > len(data):
+        raise ValueError("truncated mx@c header")
     footer_offset = struct.unpack(">Q", data[mx + 8:mx + 16])[0]
     foot = mx + footer_offset
-    if data[foot:foot + 4] != b"dlst":
+    if footer_offset < 16 or foot + 8 > len(data) or data[foot:foot + 4] != b"dlst":
         raise ValueError("frozen mx@c footer 'dlst' not found at expected offset")
     footer_size = struct.unpack(">I", data[foot + 4:foot + 8])[0]
     out: dict[str, bytes] = {}
     pos = foot + 8
     foot_end = foot + footer_size
-    while pos + 8 <= foot_end and data[pos:pos + 4] == b"dire":
+    if footer_size < 8 or foot_end > len(data):
+        raise ValueError("invalid frozen dlst footer size")
+    while any(data[pos:foot_end]):  # zero padding may follow the last entry
+        if pos + 8 > foot_end or data[pos:pos + 4] != b"dire":
+            raise ValueError("invalid frozen dire header")
         entry_size = struct.unpack(">I", data[pos + 4:pos + 8])[0]
+        if entry_size < 8 or pos + entry_size > foot_end:
+            raise ValueError("invalid frozen dire entry size")
         fields = data[pos + 8:pos + entry_size]
         fp = 0
         fname: str | None = None
@@ -208,8 +216,9 @@ def extract_frozen_amxd(data: bytes) -> dict[str, bytes]:
         while fp + 8 <= len(fields):
             tag = fields[fp:fp + 4]
             fsize = struct.unpack(">I", fields[fp + 4:fp + 8])[0]
-            if fsize < 8:
-                break
+            if (fsize < 8 or fp + fsize > len(fields)
+                    or (tag in (b"sz32", b"of32") and fsize < 12)):
+                raise ValueError("invalid frozen dire field size")
             payload = fields[fp + 8:fp + fsize]
             if tag == b"fnam":
                 fname = payload.split(b"\x00", 1)[0].decode("ascii", "ignore")
@@ -218,8 +227,11 @@ def extract_frozen_amxd(data: bytes) -> dict[str, bytes]:
             elif tag == b"of32":
                 off = struct.unpack(">I", payload[:4])[0]
             fp += fsize
-        if fname and size is not None and off is not None:
-            out[fname] = bytes(data[mx + off:mx + off + size])
+        if any(fields[fp:]) or not fname or size is None or off is None:
+            raise ValueError("incomplete frozen dire entry")
+        if off < 16 or off + size > footer_offset:
+            raise ValueError("invalid frozen dire file extent")
+        out[fname] = bytes(data[mx + off:mx + off + size])
         pos += entry_size
     return out
 
@@ -254,14 +266,22 @@ def device_to_frozen_bytes(device, *, validate=None) -> bytes:
 def _read_amxd(path: str) -> tuple[bytes, bytes, bool]:
     """Return ``(device_type_code, ptch_payload, is_frozen)`` for an ``.amxd``."""
     data = Path(path).read_bytes()
-    if data[:4] != b"ampf":
-        raise ValueError(f"{path}: not an .amxd file (missing 'ampf' magic)")
+    if len(data) < 20:
+        raise ValueError(f"{path}: not a valid AMXD file (truncated: {len(data)} bytes)")
     device_type_code = data[8:12]
     meta_len = struct.unpack_from("<I", data, 16)[0]
     ptch_off = 20 + meta_len
+    if len(data) <= ptch_off + 8:
+        raise ValueError(f"{path}: not a valid AMXD file (no patcher JSON payload)")
+    if data[:4] != b"ampf":
+        raise ValueError(f"{path}: not a valid AMXD file (malformed 'ampf' magic)")
     if data[ptch_off:ptch_off + 4] != b"ptch":
         raise ValueError(f"{path}: malformed container (no 'ptch' chunk)")
     ptch_len = struct.unpack_from("<I", data, ptch_off + 4)[0]
+    if not ptch_len:
+        raise ValueError(f"{path}: no patcher JSON payload")
+    if ptch_off + 8 + ptch_len > len(data):
+        raise ValueError(f"{path}: truncated 'ptch' payload")
     payload = data[ptch_off + 8:ptch_off + 8 + ptch_len]
     return device_type_code, payload, payload[:4] == b"mx@c"
 

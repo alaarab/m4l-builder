@@ -276,6 +276,19 @@ def _obj(box_id, text, rect, ins=1, outs=1):
             "outlettype": [""] * outs, "patching_rect": rect, "text": text}
 
 
+@pytest.mark.parametrize("names", [("build.py",), ("./custom.py",), ("a.js", "A.js")])
+def test_import_rejects_duplicate_outputs_before_writing(tmp_path, names):
+    source = _max_device(tmp_path, "Clash", [], dependency_cache=[
+        {"name": name, "type": "TEXT"} for name in names
+    ])
+    for name in names:
+        (tmp_path / name).write_bytes(b"# support file")
+    script = tmp_path / "out" / ("custom.py" if "custom" in names[0] else "build.py")
+    with pytest.raises(ValueError, match="duplicate output"):
+        import_amxd(source).write(script)
+    assert not script.parent.exists()
+
+
 def test_max_defaults_auto_width_and_empty_push_bank_import_cleanly(tmp_path, capsys):
     """Max saves devicewidth 0 (Live sizes the device) and an all-empty bank 0."""
     sub_patcher = {"fileversion": 1, "rect": [0, 0, 300, 200], "boxes": [], "lines": []}
@@ -290,6 +303,19 @@ def test_max_defaults_auto_width_and_empty_push_bank_import_cleanly(tmp_path, ca
     assert main(["import", str(source), "--out", str(script)]) == 0
     assert "rebuilds an identical device" in capsys.readouterr().out
     assert rebuild_from_script(script).width == 280  # the content's right edge
+
+
+def test_inspect_and_preview_use_import_dimensions_for_frozen_devices(tmp_path, capsys):
+    source = _max_device(tmp_path, "Auto", [
+        {"id": "label", "maxclass": "live.comment", "presentation": 1,
+         "presentation_rect": [20, 0, 100, 20], "text": "Hello"},
+    ])
+    freeze_amxd_file(str(source))
+    assert main(["inspect", str(source), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["size"] == [120, 169]
+    svg = tmp_path / "auto.svg"
+    assert main(["preview", str(source), "--no-frame", "--out", str(svg)]) == 0
+    assert "Hello" in svg.read_text()
 
 
 def test_check_catches_swapped_wiring_between_identical_boxes(tmp_path):
@@ -310,6 +336,20 @@ def test_check_catches_swapped_wiring_between_identical_boxes(tmp_path):
     assert swapped != text
     script.write_text(swapped)
     assert check_import(read_device(source), script)
+
+
+def test_missing_unlisted_script_fails_import_verification_and_lint(tmp_path, capsys):
+    source = _max_device(tmp_path, "Missing", [
+        {"id": "view", "maxclass": "jsui", "filename": "missing.js",
+         "numinlets": 1, "numoutlets": 0, "patching_rect": [0, 0, 100, 100]},
+    ])
+    script = tmp_path / "out" / "build.py"
+    assert main(["import", str(source), "--out", str(script)]) == 1
+    assert "missing.js" in capsys.readouterr().out
+    for path in (source, script):
+        assert main(["lint", str(path)]) == 1
+        report = capsys.readouterr().out
+        assert "E missing-sidecar" in report and "missing.js" in report
 
 
 def test_frozen_files_the_dependency_list_omits_are_carried(tmp_path):
@@ -354,3 +394,68 @@ def test_device_names_with_quotes_and_backslashes_give_a_runnable_script(tmp_pat
     result.write(script)
     assert check_import(result.source, script) == []
     assert rebuild_from_script(script).name == 'Say """hi""" \\Unit'
+
+
+def test_forced_import_stage_failure_preserves_edited_project(tmp_path, monkeypatch):
+    source = _handmade(tmp_path)
+    out = tmp_path / "edited"
+    out.mkdir()
+    for name in ("build.py", *HANDMADE_FILES):
+        (out / name).write_bytes(b"edited")
+    write = Path.write_bytes
+
+    def disk_full(path, data):
+        if path.name == "helper.js":
+            raise OSError("disk full")
+        return write(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", disk_full)
+    assert main(["import", str(source), "--out", str(out), "--force"]) == 1
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == {
+        name: b"edited" for name in ("build.py", *HANDMADE_FILES)}
+
+
+def test_forced_import_verifies_before_replacing_existing_script(tmp_path, monkeypatch):
+    from m4l_builder import importer
+
+    source = _handmade(tmp_path)
+    target = tmp_path / "out" / "build.py"
+    target.parent.mkdir()
+    target.write_bytes(b"edited")
+    monkeypatch.setattr(importer, "check_import", lambda *_: ["mismatch"])
+    assert main(["import", str(source), "--out", str(target), "--force"]) == 1
+    assert target.read_bytes() == b"edited"
+    assert list(target.parent.iterdir()) == [target]
+
+
+def test_native_import_checks_the_frozen_build_and_preserves_bundle_parts(tmp_path, monkeypatch):
+    from m4l_builder.native.external import NativeInstrument, modal_external
+
+    external = modal_external()
+    bundle = tmp_path / "compiled" / f"{external.name}.mxo"
+    binary = bundle / "Contents/MacOS" / external.name
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"\xffexecutable")
+    (bundle / "Contents/Info.plist").write_bytes(b"plist")
+    monkeypatch.setattr(type(external), "compile", lambda self: bundle)
+    instrument = NativeInstrument("Native", 200, 120)
+    instrument.add_external(external)
+    source = tmp_path / "Native.amxd"
+    instrument.build(source, freeze=True)
+
+    result = import_amxd(source)
+    script = tmp_path / "imported" / "build.py"
+    result.write(script)
+    assert check_import(result.source, script) == []
+    target = tmp_path / "release" / source.name
+    assert main(["build", str(script), "--out", str(target)]) == 0
+    rebuilt = read_device(target)
+    assert rebuilt.frozen
+    assert rebuilt.assets == result.source.assets
+    assert rebuilt.patcher["dependency_cache"] == result.source.patcher["dependency_cache"]
+    assert not (target.parent / bundle.name).exists()
+    with pytest.raises(ValueError, match="freeze=True"):
+        rebuild_from_script(script).to_bytes()
+
+    script.write_text(script.read_text().replace("freeze=True", "freeze=False"))
+    assert any("frozen" in diff for diff in check_import(result.source, script))

@@ -41,3 +41,64 @@ def test_path_discovery_includes_midi_tools_without_mkdir(tmp_path, monkeypatch)
         path = device_output_path("Tool", kind, create_dirs=False)
         assert "MIDI Tools" in path
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_installed_text_and_binary_assets_match_source_bytes(tmp_path, frozen):
+    from m4l_builder.importer import read_device
+
+    device = AudioEffect("Exact", 200, 120)
+    text = "é\nsecond\r\n"
+    binary = bytes(range(256))
+    device.register_asset("text.txt", text)
+    device.register_asset("data.bin", binary)
+    target = tmp_path / "Exact.amxd"
+    device.build(target, freeze=frozen)
+    assert read_device(target).assets == {"text.txt": text.encode(), "data.bin": binary}
+    assert device_fingerprint(device) == file_fingerprint(target)
+
+
+@pytest.mark.parametrize("missing", ["executable", "plist", "zipfile", "changed"])
+def test_frozen_native_fingerprint_rejects_incomplete_payload(tmp_path, missing, monkeypatch):
+    from m4l_builder.freeze import assemble_frozen_amxd
+    from m4l_builder.native.external import NativeInstrument, modal_external
+
+    external = modal_external()
+    instrument = NativeInstrument("Native", 200, 120)
+    name = instrument.add_external(external)
+    bundle = tmp_path / (name + ".mxo")
+    binary = bundle / "Contents/MacOS" / name
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"native")
+    (bundle / "Contents/Info.plist").write_bytes(b"metadata")
+    monkeypatch.setattr(type(external), "compile", lambda self: bundle)
+    payload = dict(external.frozen_files())
+    if missing == "changed":
+        payload[f"{name}/executable"] = b"edited"
+    else:
+        del payload[f"{name}/{missing}"]
+    for asset in instrument.assets():
+        content = asset.content
+        payload[asset.filename] = content if isinstance(content, bytes) else content.encode()
+    target = tmp_path / "Native.amxd"
+    target.write_bytes(assemble_frozen_amxd(b"iiii", target.name,
+                                            instrument.to_bytes()[32:], list(payload.items())))
+    with pytest.raises(ValueError, match="native external"):
+        file_fingerprint(target)
+
+
+@pytest.mark.parametrize("missing", ["Info.plist", "MacOS/test"])
+def test_empty_native_bundle_files_cannot_pass_fingerprinting(tmp_path, missing):
+    device = AudioEffect("Native", 200, 120)
+    device.register_asset("test.mxo", bytes(4), asset_type="iLaX")
+    target = tmp_path / "Native.amxd"
+    target.write_bytes(device.to_bytes())
+    contents = tmp_path / "test.mxo/Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    binary = contents / "MacOS/test"
+    binary.write_bytes(b"test")
+    binary.chmod(0o755)
+    (contents / "Info.plist").write_bytes(b"metadata")
+    (contents / missing).write_bytes(b"")
+    with pytest.raises(FileNotFoundError, match="Native external"):
+        file_fingerprint(target)
