@@ -97,13 +97,26 @@ def added_lines(base: str, head: str):
 
 
 def commits(base: str, head: str):
-    """Yield (sha, author_email, committer_email, message) for the PR's commits."""
-    log = git("log", "--no-color", "--format=%H%x00%ae%x00%ce%x00%B%x01", f"{base}..{head}")
+    """Yield the commit SHA, original author name and email, and message."""
+    log = git("log", "--no-color", "--format=%H%x00%an%x00%ae%x00%B%x01", f"{base}..{head}")
     for rec in log.split("\x01"):
         rec = rec.strip("\n")
         if rec:
-            sha, author, committer, body = rec.split("\x00", 3)
-            yield sha, author, committer, body
+            sha, author, email, body = rec.split("\x00", 3)
+            yield sha, author, email, body
+
+
+def has_contact_address(author: str, email: str, body: str) -> bool:
+    # Only the final, exact bot trailer is exempt from the address check.
+    # The pattern lists still see the entire commit message.
+    if (
+        author == "dependabot[bot]"
+        and email == "49699333+dependabot[bot]@users.noreply.github.com"
+    ):
+        body = body.rstrip("\n").removesuffix(
+            "\nSigned-off-by: dependabot[bot] <support@github.com>"
+        )
+    return any(not is_noreply(address) for address in EMAIL.findall(body))
 
 
 def main() -> int:
@@ -143,13 +156,13 @@ def main() -> int:
             failures += 1
 
     ncommits = 0
-    for sha, _author, _committer, body in commits(base, head):
+    for sha, author, email, body in commits(base, head):
         ncommits += 1
         short = sha[:8]
         for name in categories(body):
             report(f"Commit {short}: message matches the '{name}' list.")
             failures += 1
-        if any(not is_noreply(e) for e in EMAIL.findall(body)):
+        if has_contact_address(author, email, body):
             report(
                 f"Commit {short}: message contains an email address that isn't a noreply address."
             )
